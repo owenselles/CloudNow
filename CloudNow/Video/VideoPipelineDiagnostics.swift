@@ -11,6 +11,7 @@ nonisolated struct VideoPipelineSnapshot {
     var rendererFlushes: Int = 0
     var averageConversionMs: Double = 0
     var averageSampleCreationMs: Double = 0
+    var avMetricSamples: Int = 0
     var avTotalFrames: Int = 0
     var avDroppedFrames: Int = 0
     var avCorruptedFrames: Int = 0
@@ -166,6 +167,7 @@ final nonisolated class VideoPipelineDiagnostics: @unchecked Sendable {
                 corruptedFrames: corruptedFrames,
                 accumulatedFrameDelaySeconds: accumulatedFrameDelaySeconds
             )
+            state.snapshot.avMetricSamples += 1
             if let previous = state.previousAVMetrics {
                 state.snapshot.avTotalFrames = max(0, current.totalFrames - previous.totalFrames)
                 state.snapshot.avDroppedFrames = max(0, current.droppedFrames - previous.droppedFrames)

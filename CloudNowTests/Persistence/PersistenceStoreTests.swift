@@ -1643,6 +1643,7 @@ private struct PersistenceHarness {
     let preferences: UserDefaultsPreferencesStore
     let cacheDirectory: URL
     let secureStore: FakeSecureCredentialStore
+    let boosteroidSecureStore = FakeSecureCredentialStore()
     let xboxSecureStore: FakeSecureCredentialStore
     let store: AppPersistenceStore
     private let suiteName: String
@@ -1664,6 +1665,7 @@ private struct PersistenceHarness {
             preferences: preferences,
             cacheDirectory: cacheDirectory,
             credentialStore: secureStore,
+            boosteroidCredentialStore: boosteroidSecureStore,
             xboxCredentialStore: xboxSecureStore
         )
     }
@@ -1678,6 +1680,7 @@ private struct PersistenceHarness {
             preferences: preferences,
             cacheDirectory: cacheDirectory,
             credentialStore: secureStore,
+            boosteroidCredentialStore: boosteroidSecureStore,
             xboxCredentialStore: xboxSecureStore
         )
     }

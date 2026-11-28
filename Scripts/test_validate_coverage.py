@@ -56,7 +56,7 @@ class CoverageValidatorTests(unittest.TestCase):
         self.assertTrue(all(result.passed for result in results))
         self.assertEqual(
             validate_coverage.render_json(results)["executableLines"],
-            6,
+            8,
         )
 
     def test_uncovered_line_fails_with_line_number(self) -> None:

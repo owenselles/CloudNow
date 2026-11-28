@@ -536,7 +536,9 @@ private struct CoreStatsColumn: View {
         switch channels {
         case 8: L10n.text("surround_7_1")
         case 6: L10n.text("surround_5_1")
-        default: L10n.text("stereo")
+        case 2: L10n.text("stereo")
+        case 1: L10n.text("mono")
+        default: L10n.text("unknown")
         }
     }
 }

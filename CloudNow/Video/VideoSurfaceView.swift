@@ -229,6 +229,14 @@ final class VideoSurfaceView: UIView {
         }
     }
 
+    /// Submit native decoder output to the same inspection, pacing and display path as RTC.
+    func nativeFrameSink() -> @Sendable (CVPixelBuffer) -> Void {
+        { [renderer] buffer in
+            renderer.renderFrame(LKRTCVideoFrame(buffer: LKRTCCVPixelBuffer(pixelBuffer: buffer),
+                                                 rotation: ._0, timeStampNs: Int64(DispatchTime.now().uptimeNanoseconds)))
+        }
+    }
+
     func setDiagnosticsEnabled(_ enabled: Bool) {
         pipelineDiagnostics.setEnabled(enabled)
     }

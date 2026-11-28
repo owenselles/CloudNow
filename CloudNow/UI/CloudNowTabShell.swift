@@ -564,7 +564,7 @@ private struct CloudGamingProviderMenu: View {
                 }
                 .font(.subheadline.weight(.semibold))
                 .padding(.horizontal, 10)
-                .frame(width: 160, alignment: .leading)
+                .frame(width: activeProvider == .boosteroid ? 220 : 160, alignment: .leading)
                 .frame(minHeight: 50)
             }
             .menuStyle(.button)

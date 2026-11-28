@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Security
 import Synchronization
 
 nonisolated protocol SecureCredentialStore: Sendable {
@@ -80,14 +81,16 @@ nonisolated protocol XboxCatalogActivityPersistence: Sendable {
 nonisolated struct PersistentDataClearResult: Equatable, Sendable {
     let geForceNowCredentialsRemoved: Bool
     let xboxCredentialsRemoved: Bool
+    var boosteroidCredentialsRemoved = true
 
     var isComplete: Bool {
-        geForceNowCredentialsRemoved && xboxCredentialsRemoved
+        geForceNowCredentialsRemoved && xboxCredentialsRemoved && boosteroidCredentialsRemoved
     }
 
     var failedCredentialStoreCount: Int {
         (geForceNowCredentialsRemoved ? 0 : 1)
             + (xboxCredentialsRemoved ? 0 : 1)
+            + (boosteroidCredentialsRemoved ? 0 : 1)
     }
 
     var failureDescription: String? {
@@ -98,18 +101,14 @@ nonisolated struct PersistentDataClearResult: Equatable, Sendable {
     func remainingProvider(
         preferring currentProvider: CloudGamingProvider
     ) -> CloudGamingProvider? {
-        if !geForceNowCredentialsRemoved,
-           !xboxCredentialsRemoved
-        {
-            return currentProvider
+        let retained = CloudGamingProvider.allCases.filter { provider in
+            switch provider {
+            case .geForceNow: !geForceNowCredentialsRemoved
+            case .xboxCloudGaming: !xboxCredentialsRemoved
+            case .boosteroid: !boosteroidCredentialsRemoved
+            }
         }
-        if !geForceNowCredentialsRemoved {
-            return .geForceNow
-        }
-        if !xboxCredentialsRemoved {
-            return .xboxCloudGaming
-        }
-        return nil
+        return retained.contains(currentProvider) ? currentProvider : retained.first
     }
 }
 
@@ -130,6 +129,7 @@ nonisolated struct ProviderPersistentDataClearResult: Equatable, Sendable {
 private nonisolated struct ProviderCredentialResetGenerations: Sendable {
     var geForceNow: UInt64 = 0
     var xboxCloudGaming: UInt64 = 0
+    var boosteroid: UInt64 = 0
 }
 
 /// `UserDefaults` is documented as thread-safe but is not annotated `Sendable`.
@@ -239,6 +239,7 @@ actor AppPersistenceStore {
     private let cacheDirectory: URL?
     private let fileManager: FileManager
     private let credentialStore: any SecureCredentialStore
+    private let boosteroidCredentialStore: any SecureCredentialStore
     private let xboxCredentialStore: any SecureCredentialStore
     private var gameMetadataCacheGeneration: UInt64 = 0
     private var ownershipCacheGeneration: UInt64 = 0
@@ -258,6 +259,7 @@ actor AppPersistenceStore {
         ).first,
         fileManager: FileManager = .default,
         credentialStore: any SecureCredentialStore = KeychainCredentialStore(),
+        boosteroidCredentialStore: any SecureCredentialStore = KeychainCredentialStore(namespace: .boosteroid),
         xboxCredentialStore: any SecureCredentialStore = KeychainCredentialStore(
             namespace: .xboxCloudGaming
         )
@@ -266,6 +268,7 @@ actor AppPersistenceStore {
         self.cacheDirectory = cacheDirectory
         self.fileManager = fileManager
         self.credentialStore = credentialStore
+        self.boosteroidCredentialStore = boosteroidCredentialStore
         self.xboxCredentialStore = xboxCredentialStore
     }
 
@@ -845,6 +848,10 @@ actor AppPersistenceStore {
     ) -> ProviderPersistentDataClearResult {
         let credentialsRemoved: Bool
         switch provider {
+        case .boosteroid:
+            credentialResetGenerations.withLock { $0.boosteroid &+= 1 }
+            preferences.removeObject(forKey: BoosteroidMode.preferenceKey)
+            credentialsRemoved = removeBoosteroidCredential()
         case .geForceNow:
             credentialResetGenerations.withLock { generations in
                 generations.geForceNow &+= 1
@@ -893,6 +900,7 @@ actor AppPersistenceStore {
     /// restoring data after this deletion completes.
     func clearPersistentData() -> PersistentDataClearResult {
         credentialResetGenerations.withLock { generations in
+            generations.boosteroid &+= 1
             generations.geForceNow &+= 1
             generations.xboxCloudGaming &+= 1
         }
@@ -901,7 +909,7 @@ actor AppPersistenceStore {
         authCredentialGeneration &+= 1
         xboxAuthCredentialGeneration &+= 1
         cloudGamingProviderGeneration &+= 1
-        for key in preferences.keys() {
+        for key in preferences.keys() where !key.hasPrefix("boosteroid.session.") {
             preferences.removeObject(forKey: key)
         }
         var geForceNowCredentialsRemoved = false
@@ -920,8 +928,81 @@ actor AppPersistenceStore {
         }
         return PersistentDataClearResult(
             geForceNowCredentialsRemoved: geForceNowCredentialsRemoved,
-            xboxCredentialsRemoved: xboxCredentialsRemoved
+            xboxCredentialsRemoved: xboxCredentialsRemoved,
+            boosteroidCredentialsRemoved: removeBoosteroidCredential()
         )
+    }
+
+    nonisolated func boosteroidResetGeneration() -> UInt64 {
+        credentialResetGenerations.withLock { $0.boosteroid }
+    }
+
+    func hasPendingBoosteroidSession() -> Bool {
+        preferences.keys().contains { $0.hasPrefix("boosteroid.session.") }
+    }
+
+    func boosteroidSession(accountID: String) -> BoosteroidSessionRecord? {
+        decode(BoosteroidSessionRecord.self, forKey: boosteroidSessionKey(accountID))
+    }
+
+    func saveBoosteroidSession(_ record: BoosteroidSessionRecord?, accountID: String) {
+        let key = boosteroidSessionKey(accountID)
+        if let record {
+            encode(record, forKey: key)
+        } else {
+            preferences.removeObject(forKey: key)
+        }
+    }
+
+    private func boosteroidSessionKey(_ accountID: String) -> String {
+        "boosteroid.session." + accountCacheScope(idpId: "boosteroid", userId: accountID)
+    }
+
+    func loadBoosteroidCredential() throws -> BoosteroidCredential? {
+        do {
+            return try JSONDecoder().decode(BoosteroidCredential.self, from: boosteroidCredentialStore.load())
+        } catch KeychainService.KeychainError.loadFailed(errSecItemNotFound) {
+            return nil
+        }
+    }
+
+    func stageBoosteroidRenewal(_ candidate: BoosteroidTokens, replacing original: BoosteroidCredential, resetGeneration: UInt64) throws -> BoosteroidCredential {
+        // The provider may already have rotated the token while the user was switching services.
+        // Save that response only if the same credential and reset generation still own the slot.
+        var staged = original
+        staged.pendingRenewal = candidate
+        try writeBoosteroidCredential(staged, replacing: original, resetGeneration: resetGeneration)
+        return staged
+    }
+
+    func saveBoosteroidCredential(_ credential: BoosteroidCredential, resetGeneration: UInt64, replacing original: BoosteroidCredential? = nil) throws {
+        try Task.checkCancellation()
+        try writeBoosteroidCredential(credential, replacing: original, resetGeneration: resetGeneration)
+    }
+
+    private func writeBoosteroidCredential(_ credential: BoosteroidCredential, replacing original: BoosteroidCredential?, resetGeneration: UInt64) throws {
+        guard resetGeneration == boosteroidResetGeneration() else { throw CancellationError() }
+        let scope = boosteroidSessionKey(credential.accountID)
+        guard !preferences.keys().contains(where: { $0.hasPrefix("boosteroid.session.") && $0 != scope }) else {
+            throw BoosteroidError.wrongAccount
+        }
+        if let original {
+            let current = try loadBoosteroidCredential()
+            // Two readers can validate the same rotated response in parallel.
+            if current == credential {
+                return
+            }
+            guard current == original else { throw CancellationError() }
+        }
+        try boosteroidCredentialStore.save(JSONEncoder().encode(credential))
+    }
+
+    private func removeBoosteroidCredential() -> Bool {
+        guard !hasPendingBoosteroidSession() else { return false }
+        do {
+            try boosteroidCredentialStore.delete()
+            return true
+        } catch { return false }
     }
 
     private func decode<T: Decodable>(_ type: T.Type, forKey key: String) -> T? {
