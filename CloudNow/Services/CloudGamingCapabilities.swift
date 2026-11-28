@@ -273,14 +273,17 @@ nonisolated struct CloudLocalPeerLease: Equatable, Identifiable, Sendable {
 /// cross-provider policy while each adapter remains responsible for invoking
 /// its service's real Leave and End operations.
 nonisolated struct CloudServerSessionActions: Sendable {
+    let recoveryOwner: (any Sendable & AnyObject)?
     let leave: (@MainActor @Sendable () async -> Date?)?
     /// Returns true only when the provider confirms the server session is gone.
     let end: @MainActor @Sendable () async -> Bool
 
     init(
+        recoveryOwner: (any Sendable & AnyObject)? = nil,
         leave: (@MainActor @Sendable () async -> Date?)? = nil,
         end: @escaping @MainActor @Sendable () async -> Bool
     ) {
+        self.recoveryOwner = recoveryOwner
         self.leave = leave
         self.end = end
     }
@@ -352,6 +355,11 @@ final class CloudSessionCoordinator {
 
     isolated deinit {
         expiryTask?.cancel()
+    }
+
+    func recoveryOwner<Owner: AnyObject>(for provider: CloudGamingProvider, as _: Owner.Type) -> Owner? {
+        guard serverSession?.provider == provider else { return nil }
+        return serverSessionActions?.recoveryOwner as? Owner
     }
 
     func reserveServerSession(

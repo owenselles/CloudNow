@@ -1,13 +1,12 @@
 # Architecture
 
-CloudNow is one tvOS app target with separate GeForce NOW and Xbox Cloud Gaming
-provider modes. Provider-neutral contracts let the app shell present either mode
-without merging their accounts, catalogs, settings, sessions, or wire protocols.
+CloudNow is one tvOS app target with GeForce NOW, Xbox Cloud Gaming and Boosteroid modes. Each provider owns its account, catalog, session and wire protocol. The app shell supplies shared navigation and enforces session ownership.
 
 Related documentation:
 
 - [GeForce NOW integration](GeForceNOW.md)
 - [Xbox Cloud Gaming integration](XboxCloudGaming.md)
+- [Boosteroid integration](Boosteroid.md)
 - [Development](Development.md)
 - [Release validation](ReleaseValidation.md)
 
@@ -31,6 +30,10 @@ CloudNow tvOS app
 │   ├── Route-aware catalog, playable Library, and full Browse catalog
 │   ├── Xbox session allocation, queue, resume, keepalive, and delete
 │   └── REST signaling, local offer, Xbox data channels, input, and reconnect
+├── Boosteroid provider
+│   ├── Direct phone QR approval and installed library
+│   ├── TV queue, token admission and account-scoped recovery
+│   └── Native WebSocket control and gamepad input, separate video and audio UDP flows
 └── Verification and maintenance
     ├── Deterministic unit and integration tests with injected transports
     ├── Network-free tvOS UI automation
@@ -49,15 +52,15 @@ The app shares infrastructure only where the behavior is genuinely independent o
 a provider. Each provider keeps control of its authentication, service requests,
 stream negotiation, input protocol, and session lifecycle.
 
-| Layer | Shared ownership | GeForce NOW ownership | Xbox ownership |
-|---|---|---|---|
-| App shell | Provider selection, tabs, focus, dialogs, app lifecycle, and safe switching | Home, Library, Store, Settings, and GFN launch presentation | Home, Library, Browse, Settings, and Xbox launch presentation |
-| Account and storage | Provider registry, Keychain abstraction, scoped reset rules, and app-wide cache maintenance | OAuth state, account-scoped cloud library, catalog metadata, and GFN settings | Microsoft OAuth, Xbox Live and XSTS state, Xbox catalog, and Xbox settings |
-| Catalog | Card, artwork, Favorites, and filter presentation primitives | Public catalog, connected cloud library, metadata enrichment, and GFN filters | Offering and access discovery, playable Library projection, full Browse projection, and route-correlated filters |
-| Session safety | One server-session lease and one local-peer lease for the process | CloudMatch allocation and `SessionOrchestrator` | Xbox allocation and Leave, Continue, and End behavior |
-| RTC and media | One process-level RTC factory, audio device, passive video surface, decoded-format inspection, and microphone route coordination | Server offer, SDP answer policy, GFN codecs, and NVST behavior | Local offer, REST signaling, service codec overrides, and Xbox channel readiness |
-| Input | Device observation, responder surfaces, and controller haptics output | GFN controller, keyboard, mouse, remote pointer, keyboard-event text replay, and haptics protocols | Xbox controller, keyboard, mouse, feedback, and rumble protocols |
-| Diagnostics | Requested and delivered media snapshots, bounded histories, redaction, network test UI, and HUD presentation | GFN negotiation and server statistics | Xbox resolution ceiling and delivered RTC statistics |
+| Layer | Shared ownership | GeForce NOW ownership | Xbox ownership | Boosteroid ownership |
+|---|---|---|---|---|
+| App shell | Provider selection, tabs, focus, dialogs, app lifecycle, and safe switching | Home, Library, Store, Settings, and GFN launch presentation | Home, Library, Browse, Settings, and Xbox launch presentation | Library, Settings and the native player |
+| Account and storage | Provider registry, Keychain abstraction, scoped reset rules, and app-wide cache maintenance | OAuth state, account-scoped cloud library, catalog metadata, and GFN settings | Microsoft OAuth, Xbox Live and XSTS state, Xbox catalog, and Xbox settings | QR approval, account identity, renewal credential and pending allocation |
+| Catalog | Card, artwork, Favorites, and filter presentation primitives | Public catalog, connected cloud library, metadata enrichment, and GFN filters | Offering and access discovery, playable Library projection, full Browse projection, and route-correlated filters | Installed game IDs, in-memory library and local search |
+| Session safety | One server-session lease and one local-peer lease for the process | CloudMatch allocation and `SessionOrchestrator` | Xbox allocation and Leave, Continue, and End behavior | TV queue, start, dequeue and confirmed End |
+| RTC and media | One process-level RTC factory, audio device, passive video surface, decoded-format inspection, and microphone route coordination | Server offer, SDP answer policy, GFN codecs, and NVST behavior | Local offer, REST signaling, service codec overrides, and Xbox channel readiness | Native control, UDP receivers, AVC/HEVC decoding and stereo Opus playout |
+| Input | Device observation, responder surfaces, and controller haptics output | GFN controller, keyboard, mouse, remote pointer, keyboard-event text replay, and haptics protocols | Xbox controller, keyboard, mouse, feedback, and rumble protocols | Extended-gamepad registration, server ID and ordered control messages |
+| Diagnostics | Requested and delivered media snapshots, bounded histories, redaction, network test UI, and HUD presentation | GFN negotiation and server statistics | Xbox resolution ceiling and delivered RTC statistics | Decoded dimensions, renderer cadence, negotiated codec and decoded sample rate |
 
 Provider adapters map provider-owned state into narrow shared capability values.
 They do not import one another or translate one provider's protocol into the
@@ -77,6 +80,7 @@ The repository is the source of truth for the exact file inventory.
 | `CloudNow/Session/` | GeForce NOW catalog, cloud library, server discovery, CloudMatch, and session ownership |
 | `CloudNow/Streaming/` | GeForce NOW signaling, media, audio, input, haptics, and shared native RTC primitives |
 | `CloudNow/Xbox/` | Xbox account, catalog, access, session, signaling, input, settings, diagnostics, and lazy production graph |
+| `CloudNow/Boosteroid/` | Boosteroid QR, installed library, native TV allocation, media, controller and cleanup |
 | `CloudNow/UI/` | Shared app surfaces plus provider-owned navigation, catalog, settings, launch, and player views |
 | `CloudNow/Video/` | Passive renderer, latest-frame mailbox, decoded color inspection, and render diagnostics |
 | `CloudNow/Networking/` | Injectable HTTP transport and redacted transport errors |

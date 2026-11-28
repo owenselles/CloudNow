@@ -1,3 +1,4 @@
+import Security
 import XCTest
 
 final class CloudNowUITests: XCTestCase {
@@ -838,6 +839,149 @@ final class CloudNowUITests: XCTestCase {
         )
         XCTAssertFalse(app.buttons["service-switcher"].exists)
         XCTAssertFalse(app.buttons["Choose Another Service"].exists)
+    }
+
+    @MainActor
+    func testBoosteroidRestoresPlatformKeychainAfterProcessTermination() throws {
+        let scope = UUID().uuidString
+        let app = makeApp(extraArguments: ["--cloudnow-ui-service-chooser"])
+        app.launchEnvironment["CLOUDNOW_FIXTURE_KEYCHAIN"] = scope
+        let choice = app.buttons["Boosteroid"]
+        let title = app.buttons["Fixture Racing"]
+        app.launch()
+        XCTAssertTrue(choice.waitForExistence(timeout: 8))
+        focusAndSelect(choice, directions: [.right], pressesPerDirection: 3)
+        let newCode = app.buttons["New Code"]
+        let qrAppeared = newCode.waitForExistence(timeout: 4)
+        try XCTSkipIf(!qrAppeared && app.staticTexts["keychain · OSStatus \(errSecMissingEntitlement)"].exists,
+                      "The unsigned app lacks a Keychain access group. Run with simulator signing enabled.")
+        XCTAssertTrue(qrAppeared)
+        XCTAssertTrue(title.waitForExistence(timeout: 8))
+        app.terminate()
+        // The second process's recording transport rejects both QR and renewal.
+        app.launchArguments.append("--cloudnow-ui-boosteroid-saved-login")
+        app.launch()
+        XCTAssertTrue(choice.waitForExistence(timeout: 8))
+        focusAndSelect(choice, directions: [.right], pressesPerDirection: 3)
+        XCTAssertTrue(title.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Boosteroid Fixture Player"].exists)
+    }
+
+    @MainActor
+    func testBoosteroidCanLeavePendingCleanupAndRetryFromLibrary() {
+        let app = makeApp(extraArguments: ["--cloudnow-ui-service-chooser", "--cloudnow-ui-boosteroid-recovery"])
+        app.launch()
+        let choice = app.buttons["Boosteroid"]
+        XCTAssertTrue(choice.waitForExistence(timeout: 8))
+        focusAndSelect(choice, directions: [.right], pressesPerDirection: 3)
+        let end = app.buttons["End Session"]
+        XCTAssertTrue(end.waitForExistence(timeout: 10))
+        focusAndSelect(end, directions: [.up, .down], pressesPerDirection: 2)
+        XCTAssertTrue(app.staticTexts["End Session · last-session/live · pending"].waitForExistence(timeout: 4))
+        XCUIRemote.shared.press(.menu)
+        let recovery = app.buttons["Session cleanup pending"]
+        XCTAssertTrue(recovery.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["Fixture Racing"].exists)
+        focusAndSelect(recovery, directions: [.down, .up, .left, .down], pressesPerDirection: 3)
+        XCTAssertTrue(end.waitForExistence(timeout: 4))
+        focusAndSelect(end, directions: [.up, .down], pressesPerDirection: 2)
+        XCTAssertTrue(app.buttons["Fixture Racing"].waitForExistence(timeout: 6))
+        XCTAssertTrue(recovery.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testBoosteroidCanReturnToLibraryWhileEndIsCheckingStatus() {
+        let app = makeApp(extraArguments: ["--cloudnow-ui-service-chooser", "--cloudnow-ui-boosteroid-recovery", "--cloudnow-ui-boosteroid-slow-cleanup"])
+        app.launch()
+        let choice = app.buttons["Boosteroid"]
+        XCTAssertTrue(choice.waitForExistence(timeout: 8))
+        focusAndSelect(choice, directions: [.right], pressesPerDirection: 3)
+        let end = app.buttons["End Session"]
+        XCTAssertTrue(end.waitForExistence(timeout: 10))
+        focusAndSelect(end, directions: [.up, .down], pressesPerDirection: 2)
+        XCTAssertTrue(app.staticTexts["last-session/live"].waitForExistence(timeout: 4))
+        XCUIRemote.shared.press(.menu)
+        let recovery = app.buttons["Session cleanup pending"]
+        XCTAssertTrue(recovery.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["Fixture Racing"].exists)
+        XCTAssertTrue(recovery.waitForNonExistence(timeout: 12))
+        XCTAssertTrue(app.buttons["Fixture Racing"].exists)
+    }
+
+    @MainActor
+    func testBoosteroidCanDeclineADiscoveredLiveSession() {
+        let app = makeApp(extraArguments: ["--cloudnow-ui-service-chooser", "--cloudnow-ui-boosteroid-recovery", "--cloudnow-ui-boosteroid-discovered-game"])
+        app.launch()
+        let choice = app.buttons["Boosteroid"]
+        XCTAssertTrue(choice.waitForExistence(timeout: 8))
+        focusAndSelect(choice, directions: [.right], pressesPerDirection: 3)
+        let rejoin = app.buttons["Rejoin Session"]
+        XCTAssertTrue(rejoin.waitForExistence(timeout: 10))
+        focusAndSelect(rejoin, directions: [.up, .down], pressesPerDirection: 2)
+        let notice = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "may be open on another device")).firstMatch
+        XCTAssertTrue(notice.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["Cancel"].exists)
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(notice.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["End Session"].exists)
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(app.buttons["Session cleanup pending"].waitForExistence(timeout: 4))
+    }
+
+    @MainActor
+    func testBoosteroidQRLibrarySurvivesSwitchesToGeForceNowAndXbox() {
+        let app = makeApp(extraArguments: ["--cloudnow-ui-service-chooser", "--cloudnow-ui-xbox-configured"])
+        app.launch()
+        let choice = app.buttons["Boosteroid"]
+        XCTAssertTrue(choice.waitForExistence(timeout: 8))
+        focusAndSelect(choice, directions: [.right], pressesPerDirection: 3)
+        let newCode = app.buttons["New Code"]
+        XCTAssertTrue(newCode.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["Boosteroid Fixture Player"].waitForExistence(timeout: 8))
+        let racing = app.buttons["Fixture Racing"]
+        let adventure = app.buttons["boosteroid.502"]
+        XCTAssertTrue(racing.waitForExistence(timeout: 4))
+        XCTAssertTrue(adventure.exists)
+        attachScreenshot(of: app, named: "boosteroid-library")
+        XCTAssertLessThan(racing.frame.maxX, adventure.frame.minX)
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        focusAndSelect(racing, directions: [.down, .left, .down], pressesPerDirection: 3)
+        XCTAssertTrue(app.staticTexts["Fixture Studio"].waitForExistence(timeout: 4))
+        attachScreenshot(of: app, named: "boosteroid-game-detail")
+        XCTAssertTrue(app.buttons["boosteroid.detail.play"].exists)
+        XCTAssertFalse(element("boosteroid.settings.resolution", in: app).exists)
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(racing.waitForExistence(timeout: 4))
+
+        let serviceMenu = app.buttons["Cloud Service"]
+        for _ in 0 ..< 4 where !app.buttons["Library"].hasFocus && !app.buttons["Settings"].hasFocus {
+            XCUIRemote.shared.press(.up)
+        }
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: serviceMenu)
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 3), .completed)
+        openProviderMenu(serviceMenu, in: app, tabLabels: ["Library", "Settings"])
+        XCTAssertTrue(element("provider-option.geforce-now", in: app).waitForExistence(timeout: 3))
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(element("home-screen", in: app).waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Boosteroid Fixture Player"].exists)
+        // After a service switch, focus can return to the menu immediately before Home.
+        selectTab(app.buttons["Settings"], movingRight: 4)
+        focusAndSelect(labelContaining: "Switch to Boosteroid", in: app, directions: [.down, .up], pressesPerDirection: 10)
+        XCTAssertTrue(app.staticTexts["Boosteroid Fixture Player"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Fixture Racing"].exists)
+        XCTAssertFalse(newCode.exists)
+
+        selectTab(app.buttons["Settings"], movingRight: 2)
+        XCTAssertTrue(element("boosteroid.settings.resolution", in: app).waitForExistence(timeout: 4))
+        focusAndSelect(labelContaining: "Switch to Xbox Cloud Gaming", in: app, directions: [.down, .up], pressesPerDirection: 8)
+        assertEmptyXboxHome(in: app)
+        XCTAssertFalse(app.staticTexts["Boosteroid Fixture Player"].exists)
+        XCTAssertFalse(app.buttons["Fixture Racing"].exists)
+        openXboxSettings(in: app, settingsLabel: "Settings")
+        focusAndSelect(labelContaining: "Switch to Boosteroid", in: app, directions: [.down, .up], pressesPerDirection: 10)
+        XCTAssertTrue(app.staticTexts["Boosteroid Fixture Player"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Fixture Racing"].exists)
+        XCTAssertFalse(newCode.exists)
     }
 
     @MainActor

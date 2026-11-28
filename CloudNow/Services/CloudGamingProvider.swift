@@ -4,6 +4,7 @@ import Observation
 nonisolated enum CloudGamingProvider: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
     case geForceNow = "geforce-now"
     case xboxCloudGaming = "xbox-cloud-gaming"
+    case boosteroid
 
     var id: String {
         rawValue
@@ -13,6 +14,8 @@ nonisolated enum CloudGamingProvider: String, CaseIterable, Codable, Hashable, I
         switch self {
         case .geForceNow:
             "GeForce NOW"
+        case .boosteroid:
+            "Boosteroid"
         case .xboxCloudGaming:
             "Xbox Cloud Gaming"
         }
@@ -24,6 +27,8 @@ nonisolated enum CloudGamingProvider: String, CaseIterable, Codable, Hashable, I
         switch self {
         case .geForceNow:
             "GFN"
+        case .boosteroid:
+            "Boosteroid"
         case .xboxCloudGaming:
             "Xbox"
         }
@@ -33,6 +38,8 @@ nonisolated enum CloudGamingProvider: String, CaseIterable, Codable, Hashable, I
         switch self {
         case .geForceNow:
             "sparkles.tv"
+        case .boosteroid:
+            "cloud.fill"
         case .xboxCloudGaming:
             "gamecontroller.fill"
         }
@@ -160,7 +167,7 @@ final class CloudGamingProviderCoordinator {
             finishInitialization()
             return
         }
-        selectedProvider = restored.0
+        selectedProvider = restored.0 == .boosteroid && !capabilities(for: .boosteroid).availability.isSupported ? nil : restored.0
         hasStoredSelection = restored.1
         finishInitialization()
     }
