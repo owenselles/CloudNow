@@ -158,6 +158,9 @@ struct CloudNowApp: App {
                 Text(providerCoordinator.dataResetFailureMessage ?? "")
             }
         }
+        #if os(visionOS)
+        .defaultSize(width: 1440, height: 810)
+        #endif
     }
 
     private var dataResetFailureBinding: Binding<Bool> {

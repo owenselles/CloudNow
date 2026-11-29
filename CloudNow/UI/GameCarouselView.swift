@@ -152,19 +152,39 @@ struct CloudGameCarouselView<Item: Identifiable, Card: View>: View {
         }
         .ignoresSafeArea()
         .defaultFocus($focusedID, startID)
-        .onMoveCommand(perform: handleMoveCommand)
-        .handlesCarouselControllerNavigation(
-            isEnabled: expandedID == nil,
-            onPrevious: { moveCurrentCard(by: -1) },
-            onNext: { moveCurrentCard(by: 1) }
-        )
-        .onExitCommand {
-            if expandedID != nil {
-                collapseExpandedCard()
-            } else {
-                onDismiss(currentID)
+        #if os(tvOS)
+            .onMoveCommand(perform: handleMoveCommand)
+        #endif
+            .handlesCarouselControllerNavigation(
+                isEnabled: expandedID == nil,
+                onPrevious: { moveCurrentCard(by: -1) },
+                onNext: { moveCurrentCard(by: 1) }
+            )
+            .onExitCommand {
+                if expandedID != nil {
+                    collapseExpandedCard()
+                } else {
+                    onDismiss(currentID)
+                }
             }
-        }
+        #if os(visionOS)
+            .overlay(alignment: .topLeading) {
+                Button {
+                    if expandedID != nil {
+                        collapseExpandedCard()
+                    } else {
+                        onDismiss(currentID)
+                    }
+                } label: {
+                    Image(systemName: expandedID != nil ? "chevron.backward" : "xmark")
+                        .font(.title3.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                }
+                .buttonBorderShape(.circle)
+                .accessibilityLabel(L10n.text("close"))
+                .padding(28)
+            }
+        #endif
     }
 
     private func expand(_ id: Item.ID) {
@@ -206,20 +226,22 @@ struct CloudGameCarouselView<Item: Identifiable, Card: View>: View {
         focusedID = destinationID
     }
 
-    private func handleMoveCommand(_ direction: MoveCommandDirection) {
-        guard expandedID == nil else { return }
+    #if os(tvOS)
+        private func handleMoveCommand(_ direction: MoveCommandDirection) {
+            guard expandedID == nil else { return }
 
-        switch direction {
-        case .left:
-            moveCurrentCard(by: -1)
-        case .right:
-            moveCurrentCard(by: 1)
-        case .down:
-            expandedID = items.first(where: { $0.id == currentID })?.id
-        default:
-            break
+            switch direction {
+            case .left:
+                moveCurrentCard(by: -1)
+            case .right:
+                moveCurrentCard(by: 1)
+            case .down:
+                expandedID = items.first(where: { $0.id == currentID })?.id
+            default:
+                break
+            }
         }
-    }
+    #endif
 
     private static func imageAlignment(for distance: Int) -> HorizontalAlignment {
         if distance < 0 {
