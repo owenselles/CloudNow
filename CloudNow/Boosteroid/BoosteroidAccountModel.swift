@@ -21,7 +21,6 @@ final class BoosteroidAccountModel: CloudGamingProviderModeLifecycle {
     private(set) var accountDiagnostic: String?
     @ObservationIgnored private let api: BoosteroidAPI
     @ObservationIgnored private let persistence: AppPersistenceStore
-    @ObservationIgnored private var renewal: (id: UUID, credential: BoosteroidCredential, generation: UInt64, task: Task<BoosteroidCredential, Error>)?
     @ObservationIgnored private var operation: Task<Void, Never>?
 
     init(api: BoosteroidAPI = BoosteroidAPI(), persistence: AppPersistenceStore = .shared) {
@@ -90,27 +89,11 @@ final class BoosteroidAccountModel: CloudGamingProviderModeLifecycle {
 
     private func renew(_ stored: BoosteroidCredential, generation: UInt64) async throws {
         accountOperation = "refresh-token"
-        let staged: BoosteroidCredential
-        if let renewal, renewal.credential == stored, renewal.generation == generation {
-            staged = try await renewal.task.value
-        } else {
-            let id = UUID()
-            let task = Task { [api, persistence] in
-                let renewed = try await api.renew(stored)
-                let candidate = BoosteroidTokens(accessToken: renewed.accessToken, refreshToken: renewed.refreshToken ?? stored.pendingRenewal?.refreshToken ?? stored.refreshToken,
-                                                 userData: renewed.userData ?? stored.pendingRenewal?.userData ?? stored.authorizationData)
-                return try await persistence.stageBoosteroidRenewal(candidate, replacing: stored, resetGeneration: generation)
-            }
-            renewal = (id, stored, generation, task)
-            defer {
-                if renewal?.id == id {
-                    renewal = nil
-                }
-            }
-            staged = try await task.value
-        }
+        let staged = try await persistence.renewBoosteroidCredential(stored, generation: generation, api: api)
         try Task.checkCancellation()
-        guard let candidate = staged.pendingRenewal else { throw BoosteroidError.invalidResponse }
+        guard let candidate = staged.pendingRenewal ?? staged.accessToken.map({
+            BoosteroidTokens(accessToken: $0, refreshToken: staged.refreshToken, userData: staged.authorizationData)
+        }) else { throw BoosteroidError.invalidResponse }
         try await accept(candidate, previous: staged, generation: generation)
     }
 
@@ -152,6 +135,9 @@ final class BoosteroidAccountModel: CloudGamingProviderModeLifecycle {
         pendingGameID = pending?.appID
         accountDiagnostic = nil
         credential = record
+        if account?.id != identity.id {
+            games = []
+        }
         account = identity
         tokens = candidate
         phase = .library

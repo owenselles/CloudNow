@@ -141,6 +141,11 @@ final class BoosteroidNativeTransport {
 
     private let socket: any BoosteroidControlSocket
     private let makeFlow: @Sendable (String, UInt16) throws -> any BoosteroidMediaFlow
+    var lastPresentedFrame: ContinuousClock.Instant? {
+        presentationEpoch.lastFrame
+    }
+
+    private var stopped: Task<Void, Never>?
     private var presentationEpoch = BoosteroidPresentationEpoch()
     private let mode: BoosteroidMode
     private let present: @Sendable (CVPixelBuffer) -> Void
@@ -462,6 +467,9 @@ final class BoosteroidNativeTransport {
 
     @discardableResult
     func stop() -> Task<Void, Never> {
+        if let stopped {
+            return stopped
+        }
         closed = true
         finishText(.sendFailed)
         gamepad?.stop()
@@ -469,12 +477,22 @@ final class BoosteroidNativeTransport {
         controls?.finish()
         controls = nil
         let sender = writer
-        sender?.cancel()
         writer = nil
         stopMedia()
-        socket.close()
         let receivers = draining
-        return Task { await sender?.value; await receivers?.value }
+        let stopped = Task { [socket] in
+            let deadline = Task {
+                try await Task.sleep(for: .milliseconds(500))
+                sender?.cancel()
+                socket.close()
+            }
+            await sender?.value
+            deadline.cancel()
+            socket.close()
+            await receivers?.value
+        }
+        self.stopped = stopped
+        return stopped
     }
 }
 
@@ -482,19 +500,22 @@ final class BoosteroidNativeTransport {
 /// Fence delivery and report only the first frame back to the UI actor.
 private final nonisolated class BoosteroidPresentationEpoch: Sendable {
     private enum State { case waiting, active, invalid }
-    private let state = Mutex(State.waiting)
+    private let state = Mutex((phase: State.waiting, lastFrame: ContinuousClock.Instant?.none))
+    var lastFrame: ContinuousClock.Instant? {
+        state.withLock { $0.lastFrame }
+    }
 
     func submit(_ frame: CVPixelBuffer, to sink: @Sendable (CVPixelBuffer) -> Void) -> Bool {
         state.withLock { state in
-            guard state != .invalid else { return false }
+            guard state.phase != .invalid else { return false }
             sink(frame)
-            let first = state == .waiting
-            state = .active
+            let first = state.phase == .waiting
+            state = (.active, .now)
             return first
         }
     }
 
     func invalidate() {
-        state.withLock { $0 = .invalid }
+        state.withLock { $0.phase = .invalid }
     }
 }

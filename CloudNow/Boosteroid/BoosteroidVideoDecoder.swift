@@ -1,5 +1,6 @@
 import CoreMedia
 import Foundation
+import Synchronization
 import VideoToolbox
 
 nonisolated enum BoosteroidVideoCodec: String, Sendable {
@@ -8,6 +9,8 @@ nonisolated enum BoosteroidVideoCodec: String, Sendable {
 }
 
 actor BoosteroidVideoDecoder {
+    typealias SubmitFrame = @Sendable (VTDecompressionSession, CMSampleBuffer, @escaping VTDecompressionOutputHandler) -> OSStatus
+    private let submitFrame: SubmitFrame
     private let codec: BoosteroidVideoCodec
     private let requireHardware: Bool
     private var format: CMFormatDescription?
@@ -18,7 +21,14 @@ actor BoosteroidVideoDecoder {
     private var waitingForKeyframe = true
     private let present: @Sendable (CVPixelBuffer) -> Void
 
-    init(codec: BoosteroidVideoCodec, requireHardware: Bool = false, present: @escaping @Sendable (CVPixelBuffer) -> Void) {
+    private static func submitSynchronously(_ session: VTDecompressionSession, _ sample: CMSampleBuffer, _ output: @escaping VTDecompressionOutputHandler) -> OSStatus {
+        VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [], infoFlagsOut: nil, outputHandler: output)
+    }
+
+    init(codec: BoosteroidVideoCodec, requireHardware: Bool = false, submitFrame: @escaping SubmitFrame = BoosteroidVideoDecoder.submitSynchronously,
+         present: @escaping @Sendable (CVPixelBuffer) -> Void)
+    {
+        self.submitFrame = submitFrame
         self.requireHardware = requireHardware
         self.codec = codec
         self.present = present
@@ -82,12 +92,18 @@ actor BoosteroidVideoDecoder {
         guard let session, let format, let sample = CloudVideoDecoderH265.makeSampleBuffer(data: unit, nalus: nalus, format: format) else {
             throw BoosteroidError.invalidResponse
         }
-        let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [], infoFlagsOut: nil) { [present] status, _, buffer, _, _ in
+        // With synchronous decode flags, the output callback completes before DecodeFrame returns.
+        let outputStatus = Mutex<OSStatus>(noErr)
+        let status = submitFrame(session, sample) { [present] status, _, buffer, _, _ in
+            outputStatus.withLock { $0 = status }
             if status == noErr, let buffer {
                 present(buffer)
             }
         }
-        guard status == noErr else { throw BoosteroidError.invalidResponse }
+        guard status == noErr, outputStatus.withLock({ $0 }) == noErr else {
+            waitingForKeyframe = true
+            throw BoosteroidError.invalidResponse
+        }
         waitingForKeyframe = false
     }
 
