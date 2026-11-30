@@ -259,9 +259,8 @@ struct CloudNowApp: App {
     private func restoreInitialProviderState() async {
         await providerCoordinator.initialize()
         guard !Task.isCancelled else { return }
-        if await AppPersistenceStore.shared.hasPendingBoosteroidSession() {
-            // A process restart discards in-memory leases. Route the saved allocation
-            // to recovery before another provider can launch.
+        if await AppPersistenceStore.shared.shouldRestoreBoosteroidRecovery() {
+            // Respect an explicit choice to use the service chooser or another provider.
             providerCoordinator.select(.boosteroid)
         }
 

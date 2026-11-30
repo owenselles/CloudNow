@@ -48,6 +48,7 @@ struct BoosteroidServiceView: View {
                 Task { await model.refreshPendingSession() }
             }
         }
+        .onChange(of: model.account?.id) { _, _ in selectedGame = nil; search = "" }
         .onChange(of: model.pendingGameID) { _, gameID in
             // Restore the lease once on cold launch. Returning to Library keeps that lease.
             if let gameID, player == nil, sessions.serverSession == nil {
@@ -120,7 +121,7 @@ struct BoosteroidServiceView: View {
                 Text(L10n.text("waiting_for_sign_in"))
                 HStack {
                     Button(L10n.text("new_qr_code")) { model.beginLogin() }
-                    Button(L10n.text("cancel"), action: leaveLogin).disabled(model.requiresRecovery)
+                    Button(L10n.text("cancel"), action: leaveLogin)
                 }
             } else {
                 if model.hasError {
@@ -133,17 +134,12 @@ struct BoosteroidServiceView: View {
                 Button(L10n.text("sign_in_with_nvidia")) { model.beginLogin() }
                     .accessibilityIdentifier("boosteroid-sign-in")
                 Button(L10n.text("choose_another_service"), action: leaveLogin)
-                    .disabled(model.requiresRecovery)
             }
             if model.requiresRecovery {
                 Text(L10n.text("session_cleanup_pending"))
             }
         }
-        .onExitCommand {
-            if !model.requiresRecovery {
-                leaveLogin()
-            }
-        }
+        .onExitCommand(perform: leaveLogin)
     }
 
     private func leaveLogin() {

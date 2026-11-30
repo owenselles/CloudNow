@@ -239,6 +239,7 @@ actor AppPersistenceStore {
     private let cacheDirectory: URL?
     private let fileManager: FileManager
     private let credentialStore: any SecureCredentialStore
+    private var boosteroidRenewal: (id: UUID, credential: BoosteroidCredential, generation: UInt64, task: Task<BoosteroidCredential, Error>)?
     private let boosteroidCredentialStore: any SecureCredentialStore
     private let xboxCredentialStore: any SecureCredentialStore
     private var gameMetadataCacheGeneration: UInt64 = 0
@@ -937,6 +938,10 @@ actor AppPersistenceStore {
         credentialResetGenerations.withLock { $0.boosteroid }
     }
 
+    func shouldRestoreBoosteroidRecovery() -> Bool {
+        hasPendingBoosteroidSession() && (!hasStoredCloudGamingProviderSelection() || loadSelectedCloudGamingProvider() == .boosteroid)
+    }
+
     func hasPendingBoosteroidSession() -> Bool {
         preferences.keys().contains { $0.hasPrefix("boosteroid.session.") }
     }
@@ -964,6 +969,31 @@ actor AppPersistenceStore {
         } catch KeychainService.KeychainError.loadFailed(errSecItemNotFound) {
             return nil
         }
+    }
+
+    func renewBoosteroidCredential(_ stored: BoosteroidCredential, generation: UInt64, api: BoosteroidAPI) async throws -> BoosteroidCredential {
+        guard generation == boosteroidResetGeneration(), let current = try loadBoosteroidCredential(),
+              current.accountID == stored.accountID else { throw CancellationError() }
+        if current != stored {
+            return current
+        }
+        if let renewal = boosteroidRenewal, renewal.credential == stored, renewal.generation == generation {
+            return try await renewal.task.value
+        }
+        let id = UUID()
+        let task = Task {
+            let renewed = try await api.renew(stored)
+            let candidate = BoosteroidTokens(accessToken: renewed.accessToken, refreshToken: renewed.refreshToken ?? stored.pendingRenewal?.refreshToken ?? stored.refreshToken,
+                                             userData: renewed.userData ?? stored.pendingRenewal?.userData ?? stored.authorizationData)
+            return try stageBoosteroidRenewal(candidate, replacing: stored, resetGeneration: generation)
+        }
+        boosteroidRenewal = (id, stored, generation, task)
+        defer {
+            if boosteroidRenewal?.id == id {
+                boosteroidRenewal = nil
+            }
+        }
+        return try await task.value
     }
 
     func stageBoosteroidRenewal(_ candidate: BoosteroidTokens, replacing original: BoosteroidCredential, resetGeneration: UInt64) throws -> BoosteroidCredential {

@@ -26,6 +26,33 @@ private final nonisolated class BoosteroidTestCredentials: SecureCredentialStore
 }
 
 extension BoosteroidIntegrationTests {
+    @MainActor @Test func changedAccountCannotSelectPreviousLibraryWhileRefreshFails() async throws {
+        let switched = Mutex(false)
+        let persistence = AppPersistenceStore(preferences: CredentialResetTestPreferences(), cacheDirectory: nil, boosteroidCredentialStore: BoosteroidTestCredentials())
+        let transport = RecordingHTTPTransport { request, _ in
+            let second = switched.withLock { $0 }
+            switch request.url?.lastPathComponent {
+            case "sync": return .init(json: #"{"data":{"access_token":"\#(second ? "new" : "old")","refresh_token":"renew"}}"#)
+            case "user":
+                if second, request.value(forHTTPHeaderField: "Authorization") == "old" {
+                    return .init(statusCode: 503)
+                }
+                return .init(json: #"{"data":{"id":\#(second ? 2 : 1)}}"#)
+            case "installed": return second ? .init(statusCode: 503) : .init(json: #"{"data":[{"id":11,"name":"First account game"}]}"#)
+            default: throw BoosteroidError.invalidResponse
+            }
+        }
+        let model = BoosteroidAccountModel(api: .init(transport: transport), persistence: persistence)
+        model.beginLogin()
+        try await waitUntil { model.games.count == 1 }
+        switched.withLock { $0 = true }
+        model.restore()
+        try await waitUntil { model.phase == .failed }
+        model.beginLogin()
+        try await waitUntil { model.account?.id == "2" && model.hasError }
+        #expect(model.phase == .library && model.games.isEmpty)
+    }
+
     @MainActor @Test func coldRestoreUsesRotatedCredentialsAndChecksIdentityBeforeLoadingLibrary() async throws {
         let persistence = AppPersistenceStore(preferences: CredentialResetTestPreferences(), cacheDirectory: nil, boosteroidCredentialStore: BoosteroidTestCredentials())
         let previous = BoosteroidCredential(accountID: "42", refreshToken: "old", authorizationData: "fixture-context")
@@ -154,11 +181,13 @@ extension BoosteroidIntegrationTests {
         expired.withLock { $0 = true }
         reopened.refreshLibrary()
         try await waitUntil { awaitingRefresh.withLock { $0 } }
+        let anotherModel = BoosteroidAccountModel(api: .init(transport: transport), persistence: persistence)
+        anotherModel.restore()
         let ending = Task { await player.end() }
-        try await waitUntil { rejected.withLock { $0 } >= 2 }
+        try await waitUntil { rejected.withLock { $0 } >= 3 }
         continuation.yield(())
         await ending.value
-        try await waitUntil { !reopened.loading }
+        try await waitUntil { !reopened.loading && anotherModel.games.count == 1 }
         #expect(player.stage == .ended && !reopened.hasError)
         #expect(await !persistence.hasPendingBoosteroidSession())
         #expect(try await persistence.loadBoosteroidCredential()?.refreshToken == "rotated")

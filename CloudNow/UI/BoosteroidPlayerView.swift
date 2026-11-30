@@ -91,7 +91,7 @@ struct BoosteroidPlayerView: View {
                                 Button(L10n.text("keep_playing"), role: .cancel) {}
                             }
                     }
-                    if player.recoveryTarget == nil, player.stage != .ended, player.stage != .ending, player.stage != .failed {
+                    if !player.isRestoringRecovery, player.recoveryTarget == nil, player.stage != .ended, player.stage != .ending, player.stage != .failed {
                         Button(player.stage == .cleanupRequired ? L10n.text("end_session") : L10n.text("cancel")) {
                             Task {
                                 if player.stage == .cleanupRequired {
@@ -144,7 +144,7 @@ struct BoosteroidPlayerView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
-                Task { await player.end() }
+                Task { await player.didEnterBackground() }
             }
         }
         .confirmationDialog(L10n.text("end_session_title"), isPresented: $confirmEnd) {
@@ -154,7 +154,7 @@ struct BoosteroidPlayerView: View {
     }
 
     private var canReturnToLibrary: Bool {
-        player.stage == .failed || player.stage == .cleanupRequired || player.stage == .ending
+        player.isRestoringRecovery || player.stage == .failed || player.stage == .cleanupRequired || player.stage == .ending
     }
 
     private var statusLabel: String {

@@ -4,6 +4,7 @@ import CoreVideo
 import Foundation
 import Synchronization
 import Testing
+import VideoToolbox
 
 struct BoosteroidIntegrationTests {
     let tokens = BoosteroidTokens(accessToken: "fixture-access", refreshToken: "fixture-refresh", userData: "fixture-data")
@@ -208,6 +209,25 @@ struct BoosteroidIntegrationTests {
         #expect(try receiver.receive(packet(sequence: 65535), version: 2, key: key) == [Data([0xFC])])
         #expect(try receiver.receive(packet(sequence: 1), version: 2, key: key) == [nil, Data([0xFC])])
         #expect(try receiver.receive(packet(sequence: 1), version: 2, key: key).isEmpty)
+    }
+
+    @Test func acceptedSubmissionWithFailedOutputRequestsKeyframe() async throws {
+        let source = try TestFixture.data("boosteroid-avc-shards.bin", subdirectory: "Boosteroid")
+        let key = try BoosteroidMediaKey(hex: String(repeating: "00", count: 16))
+        let callbacks = Mutex(0)
+        let decoder = BoosteroidVideoDecoder(codec: .avc, submitFrame: { _, _, output in
+            callbacks.withLock { $0 += 1 }
+            output(kVTVideoDecoderBadDataErr, [], nil, .invalid, .invalid)
+            return noErr
+        }, present: { _ in Issue.record("Corrupt output reached the surface") })
+        var requested = false
+        for offset in stride(from: 0, to: source.count, by: 1420) {
+            if await decoder.receive(source.subdata(in: offset ..< offset + 1420), key: key) {
+                requested = true
+            }
+        }
+        #expect(callbacks.withLock { $0 } > 0 && requested)
+        await decoder.stop()
     }
 
     @Test func shuffledEncryptedVideoDeliversTwoDifferentDecodedPictures() async throws {

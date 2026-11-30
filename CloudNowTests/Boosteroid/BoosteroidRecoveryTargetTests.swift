@@ -4,6 +4,29 @@ import Synchronization
 import Testing
 
 extension BoosteroidIntegrationTests {
+    @MainActor @Test func detachedRecoverySurvivesHomeAndHonorsExplicitProviderChoice() async throws {
+        let rest = RecordingHTTPTransport { _, _ in Issue.record("Backgrounding detached recovery must not contact the VM"); throw BoosteroidError.invalidResponse }
+        let store = AppPersistenceStore(preferences: CredentialResetTestPreferences(), cacheDirectory: nil)
+        let record = BoosteroidSessionRecord(appID: 9, sessionID: "owned", startSubmittedAt: Date(timeIntervalSince1970: 1000))
+        await store.saveBoosteroidSession(record, accountID: "fixture")
+        #expect(await store.shouldRestoreBoosteroidRecovery())
+        let player = BoosteroidPlayer(allocation: .init(api: .init(transport: rest), tokens: tokens, accountID: "fixture", gameID: 9),
+                                      coordinator: CloudSessionCoordinator(), persistence: store, mode: .fullHD, recoveryOnly: true)
+        let surface = VideoSurfaceView()
+        defer { surface.prepareForDismantle() }
+        player.begin(surface: surface)
+        await player.didEnterBackground()
+        try await waitUntil { player.canRejoin }
+        await player.didEnterBackground()
+        #expect(player.canRejoin && player.stage == .cleanupRequired)
+        for (index, provider) in ([nil, .geForceNow, .xboxCloudGaming, .boosteroid] as [CloudGamingProvider?]).enumerated() {
+            await store.saveSelectedCloudGamingProvider(provider, generation: UInt64(index + 1))
+            #expect(await store.shouldRestoreBoosteroidRecovery() == (provider == .boosteroid))
+        }
+        #expect(await store.boosteroidSession(accountID: "fixture") == record)
+        #expect(await rest.requests().isEmpty)
+    }
+
     @MainActor @Test(arguments: ["ended", "stillLive", "replacement", "replyLost"])
     func explicitEndAfterDisconnectFinishesOnlyTheRecordedLiveVM(scenario: String) async throws {
         let finishWrites = Mutex(0)
@@ -82,6 +105,7 @@ extension BoosteroidIntegrationTests {
 
     @MainActor @Test(arguments: [BoosteroidPlayer.RecoveryAction.rejoin, .end])
     func confirmingDiscoveredSessionUsesOnlyThatVM(action: BoosteroidPlayer.RecoveryAction) async throws {
+        let expectsFinish = action == .end
         let ended = Mutex(false)
         let socket = FixtureSocket([]) { text in
             if text.contains("terminating") {
@@ -93,6 +117,11 @@ extension BoosteroidIntegrationTests {
             case "last-session":
                 let status = ended.withLock { $0 } ? "EN" : "LI"
                 return .init(json: #"{"data":{"sessionId":"candidate","appId":9,"status":"\#(status)"}}"#)
+            case "finish":
+                #expect(expectsFinish)
+                #expect(try JSONDecoder().decode([String: String].self, from: #require(request.httpBody)) == ["sessionId": "candidate"])
+                ended.withLock { $0 = true }
+                return .init(statusCode: 204)
             case "details":
                 #expect(request.url?.query == "session=candidate")
                 return .init(json: #"{"data":{"sessionId":"candidate","gw":"fixture.invalid","queryString":"session=candidate"}}"#)
@@ -122,7 +151,7 @@ extension BoosteroidIntegrationTests {
             await player.end()
         }
         #expect(player.stage == .ended)
-        #expect(socket.messages.filter { $0["action"] as? String == "terminating" }.count == 1)
+        #expect(socket.messages.filter { $0["action"] as? String == "terminating" }.count == (action == .end ? 0 : 1))
         #expect(await !persistence.hasPendingBoosteroidSession())
     }
 

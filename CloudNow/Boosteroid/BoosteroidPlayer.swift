@@ -276,7 +276,13 @@ final class BoosteroidPlayer: Identifiable {
                 operation = "queue/socket"
                 let socket = makeSocket(allocation.queueURL)
                 queue = socket
-                defer { socket.close(); queue = nil }
+                defer {
+                    if !ending, case .queue = ownership {
+                        ownership = .restoredQueue
+                    }
+                    socket.close()
+                    queue = nil
+                }
                 try await socket.open()
                 guard !ending else { return }
                 wroteJournal = true
@@ -361,6 +367,9 @@ final class BoosteroidPlayer: Identifiable {
             while !Task.isCancelled {
                 try await Task.sleep(until: deadline, clock: .continuous)
                 if deadline <= .now {
+                    if !ending, case .queue = ownership {
+                        ownership = .restoredQueue
+                    }
                     socket.close()
                     return
                 }
@@ -418,7 +427,7 @@ final class BoosteroidPlayer: Identifiable {
                                                    guard let self, self.connectionID == connectionID, !ending, stage == .connecting else { return }
                                                    startupProgress = nil
                                                    stage = .playing
-                                                   watchdog?.cancel()
+                                                   monitorPlayback(connectionID: connectionID)
                                                }, failure: { [weak self] in self?.mediaFailed(connectionID: connectionID) }, keyboard: { [weak self] in self?.openKeyboard() },
                                                keyboardSymbolChanged: { [weak self] symbol in
                                                    guard let self, self.connectionID == connectionID else { return }
@@ -430,6 +439,21 @@ final class BoosteroidPlayer: Identifiable {
             do { try await native.run() } catch { mediaFailed(error, connectionID: connectionID) }
         }
         armFrameWatchdog(connectionID: connectionID)
+    }
+
+    private func monitorPlayback(connectionID: UUID) {
+        watchdog?.cancel()
+        watchdog = Task { [weak self, waitForFrameProgress] in
+            while !Task.isCancelled {
+                let previous = self?.native?.lastPresentedFrame
+                do { try await waitForFrameProgress(); try Task.checkCancellation() } catch { return }
+                guard let self, self.connectionID == connectionID, stage == .playing else { return }
+                if native?.lastPresentedFrame == previous {
+                    mediaFailed(URLError(.timedOut), connectionID: connectionID)
+                    return
+                }
+            }
+        }
     }
 
     private func receivedProgress(_ percent: Int, connectionID: UUID) {
@@ -605,6 +629,20 @@ final class BoosteroidPlayer: Identifiable {
         }
     }
 
+    var isRestoringRecovery: Bool {
+        recoveryOnly && stage == .allocating
+    }
+
+    func didEnterBackground() async {
+        if recoveryOnly, peer == nil {
+            return
+        }
+        switch stage {
+        case .cleanupRequired, .ended, .failed, .ending: return
+        default: await end()
+        }
+    }
+
     func end() async {
         guard let lease else { stage = .ended; return }
         if await coordinator.endServerSessionUsingProvider(lease) {
@@ -674,7 +712,10 @@ final class BoosteroidPlayer: Identifiable {
         case .local: confirmed = true
         case .queue:
             cleanupOperation = "dequeue"
-            try await withdrawQueue()
+            do { try await withdrawQueue() } catch {
+                ownership = .restoredQueue
+                throw error
+            }
             confirmed = true
         case .restoredQueue:
             // The account queue may have changed while the app was closed.
@@ -696,7 +737,7 @@ final class BoosteroidPlayer: Identifiable {
                 // The coordinator freezes its lease during End. The journal retains this exact VM if End needs a retry.
                 ownership = .allocated(start)
                 await persistence.saveBoosteroidSession(.init(appID: allocation.gameID, sessionID: expected, startSubmittedAt: startSubmittedAt), accountID: allocation.accountID)
-                confirmed = try await endAllocatedSession(start)
+                confirmed = try await endConfirmedSession(start)
             } else if let last, last.appId == allocation.gameID, let id = last.sessionId, BoosteroidAllocation.usableIdentifier(id),
                       last.live, case .discover = intent
             {
@@ -719,13 +760,20 @@ final class BoosteroidPlayer: Identifiable {
                 }
             }
         case let .allocated(start):
-            if case .discover = intent, control == nil, try await finishDetachedSession(start) {
-                confirmed = try await observeEnd(start)
+            if case .discover = intent {
+                confirmed = try await endConfirmedSession(start)
             } else {
                 confirmed = try await endAllocatedSession(start)
             }
         }
         return confirmed
+    }
+
+    private func endConfirmedSession(_ start: BoosteroidAllocation.Start) async throws -> Bool {
+        if control == nil, try await finishDetachedSession(start) {
+            return try await observeEnd(start)
+        }
+        return try await endAllocatedSession(start)
     }
 
     /// Explicit recovery after losing the native socket. Finish targets the VM recorded for this account.
@@ -866,16 +914,21 @@ final class BoosteroidPlayer: Identifiable {
         watchdog = nil
         if let native {
             let stopped = native.stop()
-            mediaDrain = BoosteroidPendingWork { await stopped.value }
+            let receiver = reader
+            mediaDrain = BoosteroidPendingWork {
+                await stopped.value
+                receiver?.cancel()
+            }
+        } else {
+            control?.close()
+            reader?.cancel()
         }
         native = nil
         desktopControls = false
         keyboardButtonSymbol = nil
         enteringText = false
         overlay = false
-        control?.close()
         control = nil
-        reader?.cancel()
         reader = nil
         if let peer {
             coordinator.releaseLocalPeer(peer)

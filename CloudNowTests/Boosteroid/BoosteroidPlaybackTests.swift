@@ -10,9 +10,9 @@ final nonisolated class FixtureSocket: BoosteroidControlSocket {
     let sent = Mutex<[String]>([])
 
     private let onOpen: @Sendable () async throws -> Void
-    private let onSend: @Sendable (String) throws -> Void
+    private let onSend: @Sendable (String) async throws -> Void
 
-    init(_ messages: [String], onSend: @escaping @Sendable (String) throws -> Void = { _ in }, open: @escaping @Sendable () async throws -> Void = {}) {
+    init(_ messages: [String], onSend: @escaping @Sendable (String) async throws -> Void = { _ in }, open: @escaping @Sendable () async throws -> Void = {}) {
         onOpen = open
         self.onSend = onSend
         (incoming, source) = AsyncStream<Data>.makeStream()
@@ -33,7 +33,7 @@ final nonisolated class FixtureSocket: BoosteroidControlSocket {
 
     func send(_ text: String) async throws {
         sent.withLock { $0.append(text) }
-        try onSend(text)
+        try await onSend(text)
     }
 
     func receive() async throws -> Data {
@@ -251,7 +251,8 @@ extension BoosteroidIntegrationTests {
         #expect(player.stage == .cleanupRequired)
         #expect(await persistence.hasPendingBoosteroidSession())
         confirmed.withLock { $0 = true }
-        await player.end()
+        #expect(player.canCancelAccountQueue)
+        await player.endAccountQueue()
         #expect(coordinator.serverSession == nil)
         #expect(await !persistence.hasPendingBoosteroidSession())
         #expect(await rest.requests().compactMap { $0.url?.lastPathComponent } == ["active-sessions", "enqueue", "dequeue", "dequeue"])
@@ -279,7 +280,8 @@ extension BoosteroidIntegrationTests {
         await player.end()
         #expect(player.stage == .cleanupRequired)
         #expect(await rest.requests().filter { $0.url?.lastPathComponent == "dequeue" }.count == 1)
-        await player.end()
+        #expect(player.canCancelAccountQueue)
+        await player.endAccountQueue()
         #expect(player.stage == .ended)
         #expect(await !persistence.hasPendingBoosteroidSession())
     }
@@ -302,9 +304,31 @@ extension BoosteroidIntegrationTests {
         player.begin(surface: surface)
         try await waitUntil { player.stage == .cleanupRequired }
         #expect(player.launchDiagnostic == "queue/admission · URL -1001")
+        #expect(player.canCancelAccountQueue)
         await player.end()
+        #expect(player.stage == .cleanupRequired)
+        #expect(await rest.requests().allSatisfy { $0.url?.lastPathComponent != "dequeue" })
+        await player.endAccountQueue()
         #expect(player.stage == .ended)
         #expect(await rest.requests().compactMap { $0.url?.lastPathComponent } == ["active-sessions", "enqueue", "dequeue"])
+    }
+
+    @MainActor @Test func stalledControlWriterIsCancelledDuringShutdown() async throws {
+        let sending = Mutex(false), cancelled = Mutex(false)
+        let socket = FixtureSocket([]) { _ in
+            sending.withLock { $0 = true }
+            do { try await Task.sleep(for: .seconds(30)) } catch {
+                cancelled.withLock { $0 = true }
+                throw error
+            }
+        }
+        let native = BoosteroidNativeTransport(socket: socket, mode: .fullHD, present: { _ in }, menu: {}, ready: {}, failure: {})
+        let running = Task { try? await native.run() }
+        try await waitUntil { sending.withLock { $0 } }
+        let stopped = native.stop()
+        try await waitUntil { cancelled.withLock { $0 } }
+        await stopped.value
+        await running.value
     }
 
     @MainActor @Test(arguments: [("Cross", "triangle.circle"), ("A", "y.circle")])
@@ -342,7 +366,13 @@ extension BoosteroidIntegrationTests {
         let buttons = socket.messages.filter { $0["action"] as? String == "button" }
         let expected = [1, 0].map { ["type": "controller", "action": "button", "button": 0, "id": 7, "value": $0] as NSDictionary }
         #expect(buttons.map { $0 as NSDictionary } == expected)
+        native.setOverlay(false)
+        pad.buttonB.setValue(1)
+        pad.valueChangedHandler?(pad, pad.buttonB)
+        try await waitUntil { socket.messages.contains { $0["button"] as? Int == 1 && $0["value"] as? Int == 1 } }
         await native.stop().value
+        #expect(socket.messages.contains { $0["button"] as? Int == 1 && $0["value"] as? Int == 0 })
+        #expect(socket.messages.last?["action"] as? String == "disconnected")
         #expect(localSymbol == nil)
     }
 
@@ -438,7 +468,8 @@ extension BoosteroidIntegrationTests {
             #expect(player.ownsRecovery(accountID: "fixture", gameID: 9, coordinator: coordinator))
             #expect(await persistence.boosteroidSession(accountID: "fixture")?.awaitingStart == false)
             canWithdraw.withLock { $0 = true }
-            await player.end()
+            #expect(player.canCancelAccountQueue)
+            await player.endAccountQueue()
             #expect(player.stage == .ended)
         }
         #expect(coordinator.serverSession == nil)
@@ -529,6 +560,7 @@ extension BoosteroidIntegrationTests {
         let persistence = AppPersistenceStore(preferences: CredentialResetTestPreferences(), cacheDirectory: nil)
         await persistence.saveBoosteroidSession(.init(appID: 9, sessionID: "owned"), accountID: "fixture")
         let coordinator = CloudSessionCoordinator()
+        let delivered = MutexCounter()
         var deadlines: [AsyncStream<Void>.Continuation] = []
         let player = BoosteroidPlayer(allocation: .init(api: .init(transport: rest), tokens: tokens, accountID: "fixture", gameID: 9, probeGateway: { _ in }),
                                       coordinator: coordinator, persistence: persistence, mode: .fullHD, recoveryOnly: true,
@@ -538,7 +570,7 @@ extension BoosteroidIntegrationTests {
                                           for await _ in wait {
                                               break
                                           }
-                                      }, makeSocket: { _ in control }, makeFlow: { _, port in FixtureFlow(packets: port == 9002 ? video : [], deliveries: MutexCounter()) })
+                                      }, makeSocket: { _ in control }, makeFlow: { _, port in FixtureFlow(packets: port == 9002 ? video : [], deliveries: delivered) })
         let original = VideoSurfaceView()
         player.begin(surface: original)
         try await waitUntil { player.canRejoin }
@@ -566,7 +598,15 @@ extension BoosteroidIntegrationTests {
             #expect(player.canRejoin)
         } else {
             control.inject(#"{"type":"stream","action":"setstatus","value":{"codec":"h264","proto":5}}"#)
-            try await waitUntil { player.stage == .playing }
+            try await waitUntil { player.stage == .playing && deadlines.count == 4 && delivered.value == video.count }
+            deadlines.last?.finish()
+            // If frame two arrived during the first observation window, only the next window is silent.
+            try await waitUntil { player.canRejoin || deadlines.count == 5 }
+            if deadlines.count == 5 {
+                deadlines.last?.finish()
+                try await waitUntil { player.canRejoin }
+            }
+            #expect(player.launchDiagnostic == "native/stream · URL -1001")
         }
         #expect(player.startupProgress == nil)
         #expect(coordinator.serverSession?.serverSessionID == "owned")
