@@ -4,37 +4,49 @@ import Security
 nonisolated enum CloudCredentialNamespace: String, Sendable {
     case geForceNow = "gfn-auth-session"
     case xboxCloudGaming = "xbox-auth-session"
+    case boosteroid = "boosteroid-auth-session"
 }
 
 nonisolated struct KeychainCredentialStore: SecureCredentialStore {
     private let namespace: CloudCredentialNamespace
+    private let service: String
 
-    init(namespace: CloudCredentialNamespace = .geForceNow) {
+    init(namespace: CloudCredentialNamespace = .geForceNow, service: String = KeychainService.service) {
         self.namespace = namespace
+        self.service = service
     }
 
     func load() throws -> Data {
-        try KeychainService.load(namespace: namespace)
+        try KeychainService.load(namespace: namespace, service: service)
     }
 
     func save(_ data: Data) throws {
-        try KeychainService.save(data, namespace: namespace)
+        try KeychainService.save(data, namespace: namespace, service: service)
     }
 
     func delete() throws {
-        try KeychainService.delete(namespace: namespace)
+        try KeychainService.delete(namespace: namespace, service: service)
     }
 }
 
 nonisolated enum KeychainService {
-    private static let service = "com.owenselles.CloudNow"
+    static let service = "com.owenselles.CloudNow"
 
     static func save(
         _ data: Data,
-        namespace: CloudCredentialNamespace
+        namespace: CloudCredentialNamespace,
+        service: String
     ) throws {
-        let query = query(namespace: namespace)
-        SecItemDelete(query as CFDictionary)
+        let query = query(namespace: namespace, service: service)
+        if namespace == .boosteroid {
+            let update = SecItemUpdate(query as CFDictionary, [kSecValueData: data] as CFDictionary)
+            if update == errSecSuccess {
+                return
+            }
+            guard update == errSecItemNotFound else { throw KeychainError.saveFailed(update) }
+        } else {
+            SecItemDelete(query as CFDictionary)
+        }
         var attributes = query
         attributes[kSecValueData] = data
         attributes[kSecAttrAccessible] = accessibility(for: namespace)
@@ -44,8 +56,8 @@ nonisolated enum KeychainService {
         }
     }
 
-    static func load(namespace: CloudCredentialNamespace) throws -> Data {
-        var query = query(namespace: namespace)
+    static func load(namespace: CloudCredentialNamespace, service: String) throws -> Data {
+        var query = query(namespace: namespace, service: service)
         query[kSecReturnData] = true
         query[kSecMatchLimit] = kSecMatchLimitOne
         var result: AnyObject?
@@ -56,8 +68,8 @@ nonisolated enum KeychainService {
         return data
     }
 
-    static func delete(namespace: CloudCredentialNamespace) throws {
-        let status = SecItemDelete(query(namespace: namespace) as CFDictionary)
+    static func delete(namespace: CloudCredentialNamespace, service: String) throws {
+        let status = SecItemDelete(query(namespace: namespace, service: service) as CFDictionary)
         try validateDeleteStatus(status)
     }
 
@@ -75,13 +87,13 @@ nonisolated enum KeychainService {
             // Preserve the latest-main GFN Keychain contract and its existing
             // credential data. Namespace queries remain unchanged.
             kSecAttrAccessibleAfterFirstUnlock
-        case .xboxCloudGaming:
+        case .xboxCloudGaming, .boosteroid:
             kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         }
     }
 
     private static func query(
-        namespace: CloudCredentialNamespace
+        namespace: CloudCredentialNamespace, service: String
     ) -> [CFString: Any] {
         [
             kSecClass: kSecClassGenericPassword,

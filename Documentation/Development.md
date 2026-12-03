@@ -176,11 +176,12 @@ Leave the defaults in place for results intended to match CI.
 ### Coverage contract
 
 Successful full and unit runs require 100 percent xccov executable-line
-coverage for the deterministic capability model and both provider adapters:
+coverage for these deterministic capability sources.
 
 - `CloudNow/Services/CloudGamingCapabilities.swift`
 - `CloudNow/GFN/GFNCapabilityAdapter.swift`
 - `CloudNow/Xbox/XboxCapabilityAdapter.swift`
+- `CloudNow/Boosteroid/BoosteroidCapabilityAdapter.swift`
 
 This is a focused regression gate, not a claim of full-project coverage. The
 current Swift toolchain reports no usable branch denominator for these sources,

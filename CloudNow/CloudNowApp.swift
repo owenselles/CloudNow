@@ -58,6 +58,7 @@ struct CloudNowApp: App {
             let providerCoordinator = CloudGamingProviderCoordinator(
                 capabilityProviders: [
                     GFNCapabilityAdapter(),
+                    BoosteroidCapabilityAdapter(),
                     XboxCapabilityAdapter(environment: xboxEnvironment),
                 ],
                 initialSelection: usesUITestFixtures && !showsServiceChooserFixture
@@ -85,6 +86,7 @@ struct CloudNowApp: App {
             let providerCoordinator = CloudGamingProviderCoordinator(
                 capabilityProviders: [
                     GFNCapabilityAdapter(),
+                    BoosteroidCapabilityAdapter(),
                     XboxCapabilityAdapter(environment: xboxEnvironment),
                 ]
             )
@@ -177,6 +179,8 @@ struct CloudNowApp: App {
                 AuthRestorationView()
             } else if let selectedProvider = providerCoordinator.selectedProvider {
                 switch selectedProvider {
+                case .boosteroid:
+                    BoosteroidServiceView()
                 case .geForceNow:
                     if authManager.isAuthenticated {
                         MainTabView()
@@ -247,7 +251,7 @@ struct CloudNowApp: App {
             return authManager.startupPhase != .ready
         case .xboxCloudGaming:
             return xboxAuthManager.startupPhase != .ready
-        case nil:
+        case .boosteroid, nil:
             return false
         }
     }
@@ -255,6 +259,10 @@ struct CloudNowApp: App {
     private func restoreInitialProviderState() async {
         await providerCoordinator.initialize()
         guard !Task.isCancelled else { return }
+        if await AppPersistenceStore.shared.shouldRestoreBoosteroidRecovery() {
+            // Respect an explicit choice to use the service chooser or another provider.
+            providerCoordinator.select(.boosteroid)
+        }
 
         switch providerCoordinator.selectedProvider {
         case .geForceNow:
@@ -267,7 +275,7 @@ struct CloudNowApp: App {
             if authManager.isAuthenticated {
                 providerCoordinator.adoptLegacyGeForceNowSessionIfNeeded()
             }
-        case nil:
+        case .boosteroid, nil:
             break
         }
 
@@ -295,7 +303,7 @@ struct CloudNowApp: App {
                 return
             }
             await xboxAuthManager.activateXboxCloudAccess()
-        case nil:
+        case .boosteroid, nil:
             authManager.deactivateForInactiveProvider()
             await xboxAuthManager.deactivateForInactiveProvider()
         }
@@ -456,6 +464,8 @@ private struct AuthRestorationView: View {
                     )
                 } else if showsServiceChooser {
                     switch providerCoordinator.selectedProvider {
+                    case .boosteroid:
+                        BoosteroidServiceView()
                     case .geForceNow:
                         MainTabView(viewModel: viewModel, loadsRemoteData: false)
                     case .xboxCloudGaming:
@@ -492,7 +502,7 @@ private struct AuthRestorationView: View {
                 case .xboxCloudGaming:
                     authManager.deactivateForInactiveProvider()
                     await xboxAuthManager.activateXboxCloudAccess()
-                case nil:
+                case .boosteroid, nil:
                     authManager.deactivateForInactiveProvider()
                     await xboxAuthManager.deactivateForInactiveProvider()
                 }

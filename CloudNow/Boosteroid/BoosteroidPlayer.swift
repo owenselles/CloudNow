@@ -1,0 +1,980 @@
+import CoreVideo
+import Foundation
+import Observation
+
+/// Mutations complete before cancellation reconciles their result. Only an explicit queue rejection,
+/// an acknowledged dequeue before start, or a scoped terminal VM observation releases the lease.
+@MainActor
+@Observable
+final class BoosteroidPlayer: Identifiable {
+    enum Stage: Equatable {
+        case allocating, queued(Int?), connecting, playing, ending, cleanupRequired, failed, ended
+    }
+
+    enum RecoveryAction { case rejoin, end }
+    struct RecoveryTarget: Equatable {
+        let sessionID: String
+        let action: RecoveryAction
+    }
+
+    private enum EndIntent { case check, discover, endTarget(String), cancelAccountQueue }
+    private enum Ownership { case local, queue, restoredQueue, starting, allocated(BoosteroidAllocation.Start) }
+    let id = UUID()
+    let mode: BoosteroidMode
+    let recoveryGameLabel: String
+    private(set) var recoveryTarget: RecoveryTarget?
+    private let cleanupTimeout: Duration
+    private let queueSilenceTimeout: Duration
+    private let waitForActivityExpiry: @MainActor (ContinuousClock.Instant) async throws -> Void
+    private let waitForFrameProgress: @MainActor () async throws -> Void
+    private(set) var startupProgress: Int?
+    private let recoveryOnly: Bool
+    private(set) var stage = Stage.allocating
+    private(set) var desktopControls = false
+    private(set) var keyboardButtonSymbol: String?
+    private(set) var enteringText = false
+    struct ActivityPrompt: Identifiable {
+        let id = UUID()
+        let deadline: ContinuousClock.Instant
+        let displayInterval: ClosedRange<Date>
+
+        init(minutes: Int) {
+            let seconds = minutes * 60
+            deadline = .now + .seconds(seconds)
+            let now = Date.now
+            displayInterval = now ... now.addingTimeInterval(TimeInterval(seconds))
+        }
+    }
+
+    @ObservationIgnored private var activityExpiry: Task<Void, Never>?
+    private(set) var activityPrompt: ActivityPrompt? {
+        didSet { native?.setOverlay(hasLocalControls) }
+    }
+
+    var hasLocalControls: Bool {
+        overlay || activityPrompt != nil
+    }
+
+    private func requestActivity(minutes: Int, connectionID: UUID) {
+        guard connectionID == self.connectionID, !ending, activityPrompt == nil else { return }
+        let prompt = ActivityPrompt(minutes: minutes)
+        activityPrompt = prompt
+        activityExpiry = Task { [weak self, waitForActivityExpiry] in
+            do {
+                try await waitForActivityExpiry(prompt.deadline)
+                self?.dismissActivity(prompt)
+            } catch {}
+        }
+    }
+
+    func dismissActivity(_ prompt: ActivityPrompt) {
+        guard activityPrompt?.id == prompt.id else { return }
+        activityExpiry?.cancel()
+        activityExpiry = nil
+        activityPrompt = nil
+    }
+
+    func keepPlaying(_ prompt: ActivityPrompt) {
+        guard activityPrompt?.id == prompt.id else { return }
+        if !ending, prompt.deadline > .now {
+            native?.confirmActivity()
+        }
+        dismissActivity(prompt)
+    }
+
+    var overlay = false {
+        didSet { native?.setOverlay(hasLocalControls) }
+    }
+
+    func toggleMenu() {
+        guard activityPrompt == nil, native?.isSendingText != true else { return }
+        if enteringText {
+            enteringText = false
+        } else {
+            overlay.toggle()
+        }
+    }
+
+    func switchInputMode() {
+        guard stage == .playing else { return }
+        desktopControls.toggle()
+        native?.setDesktop(desktopControls)
+        overlay = false
+    }
+
+    func openKeyboard() {
+        guard stage == .playing else { return }
+        overlay = true
+        enteringText = true
+    }
+
+    func closeKeyboard(resume: Bool) {
+        enteringText = false
+        overlay = !resume
+    }
+
+    func submitText(_ text: String, completion: @escaping @MainActor @Sendable (ControllerTextEntrySubmissionResult) -> Void) {
+        guard let native, enteringText, stage == .playing else { completion(.sendFailed); return }
+        native.sendText(text, completion: completion)
+    }
+
+    func sendEditingKey(_ key: ControllerTextEditingKey, completion: @escaping @MainActor @Sendable (ControllerTextEntrySubmissionResult) -> Void) {
+        guard let native, enteringText, stage == .playing else { completion(.sendFailed); return }
+        native.sendEditingKey(key, completion: completion)
+    }
+
+    var stats = StreamStatsMode.off {
+        didSet {
+            if (stats == .off) != (oldValue == .off) {
+                updateDiagnostics()
+            }
+        }
+    }
+
+    private(set) var presentedFPS: Int?
+    private(set) var activeCodec: BoosteroidVideoCodec?
+    private(set) var decodedAudioRate: Double?
+    @ObservationIgnored private weak var surface: VideoSurfaceView?
+    @ObservationIgnored private var diagnostics: Task<Void, Never>?
+    private var diagnosticsID = UUID()
+    private var lastMetricsSample = 0
+    private var lastMetricsTime: TimeInterval?
+    private(set) var decodedFormat: DecodedVideoFormat?
+    typealias RenewTokens = @MainActor (BoosteroidTokens) async throws -> BoosteroidTokens
+    private var renewTokens: RenewTokens?
+    private var allocation: BoosteroidAllocation
+    private let coordinator: CloudSessionCoordinator
+    private let persistence: AppPersistenceStore
+    private var lease: CloudServerSessionLease?
+    private var peer: CloudLocalPeerLease?
+    private var ownership = Ownership.local
+    private var nextEndIntent: (id: UUID, intent: EndIntent)?
+    private var connectionID = UUID()
+    private let makeFlow: @Sendable (String, UInt16) throws -> any BoosteroidMediaFlow
+    private let makeSocket: @Sendable (URL) -> any BoosteroidControlSocket
+    private var queue: (any BoosteroidControlSocket)?
+    private var control: (any BoosteroidControlSocket)?
+    private var native: BoosteroidNativeTransport?
+    private var setup: BoosteroidPendingWork?
+    private var reader: Task<Void, Never>?
+    private var mediaDrain: BoosteroidPendingWork?
+    private var watchdog: Task<Void, Never>?
+    private var ending = false
+    private var started = false
+    private var wroteJournal = false
+    private var previousSessionID: String?
+    private var observedStartBaseline = false
+    private var startSubmittedAt: Date?
+    private var operation = "active-sessions"
+    private(set) var launchDiagnostic: String?
+    private(set) var endDiagnostic: String?
+    private(set) var cleanupOperation: String?
+
+    func ownsRecovery(accountID: String, gameID: Int, coordinator: CloudSessionCoordinator) -> Bool {
+        allocation.accountID == accountID && allocation.gameID == gameID
+            && lease != nil && lease?.id == coordinator.serverSession?.id
+    }
+
+    func updateRecoveryTokens(_ tokens: BoosteroidTokens, renew: @escaping RenewTokens) {
+        guard stage == .cleanupRequired else { return }
+        allocation.tokens = tokens
+        renewTokens = renew
+    }
+
+    init(allocation: BoosteroidAllocation, coordinator: CloudSessionCoordinator, persistence: AppPersistenceStore, mode: BoosteroidMode, gameName: String? = nil, recoveryOnly: Bool = false, queueSilenceTimeout: Duration = .seconds(30), renewTokens: RenewTokens? = nil,
+         cleanupTimeout: Duration = .seconds(20), waitForFrameProgress: @escaping @MainActor () async throws -> Void = { try await Task.sleep(for: .seconds(30)) },
+         waitForActivityExpiry: @escaping @MainActor (ContinuousClock.Instant) async throws -> Void = { try await Task.sleep(until: $0, clock: .continuous) },
+         makeSocket: @escaping @Sendable (URL) -> any BoosteroidControlSocket = { BoosteroidSocket(url: $0) },
+         makeFlow: @escaping @Sendable (String, UInt16) throws -> any BoosteroidMediaFlow = { try BoosteroidDatagramFlow(host: $0, port: $1) })
+    {
+        self.cleanupTimeout = cleanupTimeout
+        self.waitForActivityExpiry = waitForActivityExpiry
+        self.waitForFrameProgress = waitForFrameProgress
+        self.makeFlow = makeFlow
+        self.makeSocket = makeSocket
+        self.allocation = allocation
+        self.coordinator = coordinator
+        self.persistence = persistence
+        self.mode = mode
+        recoveryGameLabel = gameName ?? "#\(allocation.gameID)"
+        self.renewTokens = renewTokens
+        self.queueSilenceTimeout = queueSilenceTimeout
+        self.recoveryOnly = recoveryOnly
+    }
+
+    /// Retry only observational operations. Enqueue, start, dequeue and native End each retain their own ownership rules.
+    private func read<Value>(_ request: (BoosteroidAllocation) async throws -> Value) async throws -> Value {
+        let original = allocation
+        do { return try await request(original) } catch let BoosteroidError.status(401, code) {
+            guard let renewTokens else { throw BoosteroidError.status(401, code: code) }
+            allocation.tokens = try await renewTokens(original.tokens)
+            return try await request(allocation)
+        }
+    }
+
+    func begin(surface: VideoSurfaceView) {
+        self.surface = surface
+        surface.setAdaptiveFramePacing(true, frameRate: 60)
+        surface.menuPressHandler = { [weak self] in self?.toggleMenu() }
+        surface.onDecodedVideoFormatChanged = { [weak self] format in
+            Task { @MainActor in self?.decodedFormat = format }
+        }
+        guard !started else { return }
+        started = true
+        let sink = surface.nativeFrameSink()
+        do {
+            lease = try coordinator.reserveServerSession(provider: .boosteroid, serverSessionID: id.uuidString, actions: .init(recoveryOwner: self) { [self] in
+                await reconcile()
+            })
+        } catch { launchDiagnostic = L10n.text("cloud_session_in_use"); stage = .failed; return }
+        setup = BoosteroidPendingWork { [self] in
+            defer {
+                setup = nil
+                if stage == .cleanupRequired {
+                    ending = false
+                }
+            }
+            do {
+                if var recorded = await persistence.boosteroidSession(accountID: allocation.accountID) {
+                    guard recorded.appID == allocation.gameID else { throw BoosteroidError.invalidResponse }
+                    wroteJournal = true
+                    if recorded.awaitingStart || recorded.sessionID != nil {
+                        startSubmittedAt = recorded.startSubmittedAt ?? Date()
+                        if recorded.startSubmittedAt == nil {
+                            recorded.startSubmittedAt = startSubmittedAt
+                            await persistence.saveBoosteroidSession(recorded, accountID: allocation.accountID)
+                        }
+                    }
+                    guard let sessionID = recorded.sessionID, BoosteroidAllocation.usableIdentifier(sessionID) else {
+                        previousSessionID = recorded.previousSessionID
+                        observedStartBaseline = recorded.observedStartBaseline == true
+                        ownership = recorded.awaitingStart || recorded.sessionID != nil ? .starting : .restoredQueue
+                        stage = .cleanupRequired
+                        return
+                    }
+                    let start = BoosteroidAllocation.Start(sessionId: sessionID, gateways: nil)
+                    ownership = .allocated(start)
+                    if let lease {
+                        self.lease = try coordinator.bindServerSession(lease, to: start.sessionId)
+                    }
+                    guard !ending else { return }
+                    if recoveryOnly {
+                        stage = .cleanupRequired; return
+                    }
+                    try await connect(start: start, sink: sink)
+                    return
+                }
+                if recoveryOnly {
+                    if let lease {
+                        coordinator.endServerSession(lease)
+                    }
+                    lease = nil
+                    stage = .ended
+                    return
+                }
+                guard try await read({ try await $0.activeCount() }) == 0, !ending else { throw BoosteroidError.invalidResponse }
+                operation = "queue/socket"
+                let socket = makeSocket(allocation.queueURL)
+                queue = socket
+                defer {
+                    if !ending, case .queue = ownership {
+                        ownership = .restoredQueue
+                    }
+                    socket.close()
+                    queue = nil
+                }
+                try await socket.open()
+                guard !ending else { return }
+                wroteJournal = true
+                await persistence.saveBoosteroidSession(.init(appID: allocation.gameID, sessionID: nil), accountID: allocation.accountID)
+                guard !ending else { return }
+                ownership = .queue
+                let token: String?
+                do {
+                    operation = "enqueue"
+                    try await allocation.enqueue()
+                    guard !ending else { return }
+                    stage = .queued(nil)
+                    operation = "queue/admission"
+                    token = try await admit(socket)
+                } catch BoosteroidError.status(400, code: 340_006) {
+                    ownership = .local
+                    guard !ending else { return }
+                    operation = "possibility"
+                    try await read { try await $0.eligibleForLegacyStart() }
+                    token = nil
+                } catch let BoosteroidError.status(status, code) where (400 ... 499).contains(status) {
+                    ownership = .local
+                    throw BoosteroidError.status(status, code: code)
+                }
+                guard !ending else { return }
+                do {
+                    previousSessionID = try await read { try await $0.lastSession() }?.sessionId
+                    observedStartBaseline = true
+                } catch { observedStartBaseline = false }
+                guard !ending else { return }
+                // Once start is submitted a lost response may still have created a VM.
+                startSubmittedAt = Date()
+                await persistence.saveBoosteroidSession(.init(appID: allocation.gameID, sessionID: nil, awaitingStart: true, previousSessionID: previousSessionID, observedStartBaseline: observedStartBaseline, startSubmittedAt: startSubmittedAt), accountID: allocation.accountID)
+                guard !ending else { return }
+                ownership = .starting
+                stage = .connecting
+                operation = token == nil ? "start/v1" : "start/v2"
+                let start: BoosteroidAllocation.Start
+                do {
+                    start = try await allocation.start(token: token)
+                } catch let BoosteroidError.status(status, code) where [400, 401, 403, 404, 422].contains(status) {
+                    // A rejected start has no returned VM. An admitted V2 ticket may still need withdrawal.
+                    ownership = token == nil ? .local : .queue
+                    if token != nil {
+                        await persistence.saveBoosteroidSession(.init(appID: allocation.gameID, sessionID: nil), accountID: allocation.accountID)
+                        if !ending {
+                            do {
+                                try await withdrawQueue()
+                                ownership = .local
+                            } catch { endDiagnostic = BoosteroidError.diagnostic("dequeue", error) }
+                        }
+                    }
+                    throw BoosteroidError.status(status, code: code)
+                }
+                ownership = .allocated(start)
+                await persistence.saveBoosteroidSession(.init(appID: allocation.gameID, sessionID: start.sessionId, startSubmittedAt: startSubmittedAt), accountID: allocation.accountID)
+                guard !ending, let lease else { return }
+                self.lease = try coordinator.bindServerSession(lease, to: start.sessionId)
+                try await connect(start: start, sink: sink)
+            } catch {
+                launchDiagnostic = BoosteroidError.diagnostic(operation, error)
+                guard !ending else { return }
+                if case .local = ownership {
+                    if wroteJournal {
+                        await persistence.saveBoosteroidSession(nil, accountID: allocation.accountID)
+                    }
+                    if let lease {
+                        coordinator.endServerSession(lease)
+                    }
+                    lease = nil
+                    stage = .failed
+                } else {
+                    stage = .cleanupRequired
+                }
+            }
+        }
+    }
+
+    private func admit(_ socket: any BoosteroidControlSocket) async throws -> String {
+        var deadline = ContinuousClock.now + queueSilenceTimeout
+        let timeout = Task {
+            while !Task.isCancelled {
+                try await Task.sleep(until: deadline, clock: .continuous)
+                if deadline <= .now {
+                    if !ending, case .queue = ownership {
+                        ownership = .restoredQueue
+                    }
+                    socket.close()
+                    return
+                }
+            }
+        }
+        defer { timeout.cancel() }
+        while !ending {
+            let data: Data
+            do { data = try await socket.receive() } catch {
+                if ContinuousClock.now >= deadline {
+                    throw URLError(.timedOut)
+                }
+                throw error
+            }
+            guard ContinuousClock.now < deadline else { throw URLError(.timedOut) }
+            switch try BoosteroidQueueEvent(data: data, gameID: allocation.gameID) {
+            case let .waiting(position):
+                deadline = .now + queueSilenceTimeout
+                stage = .queued(position)
+            case let .admitted(token): return token
+            case .removed:
+                ownership = .local
+                throw BoosteroidError.expired
+            case .unrelated: break
+            }
+        }
+        throw CancellationError()
+    }
+
+    private func connect(start: BoosteroidAllocation.Start, sink: @escaping @Sendable (CVPixelBuffer) -> Void) async throws {
+        operation = "details/gateway"
+        let deadline = ContinuousClock.now + .seconds(30)
+        let url: URL
+        while true {
+            guard !ending else { return }
+            do {
+                url = try await read { try await $0.controlURL(for: start, width: mode.width, height: mode.height) }
+                break
+            } catch BoosteroidError.detailsPending where deadline > .now {
+                try await Task.sleep(for: .seconds(1))
+            } catch let BoosteroidError.status(status, _) where (status == 404 || status == 409 || status >= 500) && deadline > .now {
+                try await Task.sleep(for: .seconds(1))
+            }
+        }
+        guard !ending else { return }
+        operation = "native/socket"
+        peer = try coordinator.attachLocalPeer(for: .boosteroid)
+        stage = .connecting
+        let socket = makeSocket(url)
+        control = socket
+        let connectionID = UUID()
+        self.connectionID = connectionID
+        let native = BoosteroidNativeTransport(socket: socket, mode: mode, present: sink, menu: { [weak self] in self?.toggleMenu() },
+                                               ready: { [weak self] in
+                                                   guard let self, self.connectionID == connectionID, !ending, stage == .connecting else { return }
+                                                   startupProgress = nil
+                                                   stage = .playing
+                                                   monitorPlayback(connectionID: connectionID)
+                                               }, failure: { [weak self] in self?.mediaFailed(connectionID: connectionID) }, keyboard: { [weak self] in self?.openKeyboard() },
+                                               keyboardSymbolChanged: { [weak self] symbol in
+                                                   guard let self, self.connectionID == connectionID else { return }
+                                                   keyboardButtonSymbol = symbol
+                                               }, startupProgress: { [weak self] percent in self?.receivedProgress(percent, connectionID: connectionID) },
+                                               activityRequested: { [weak self] in self?.requestActivity(minutes: $0, connectionID: connectionID) }, makeFlow: makeFlow)
+        self.native = native
+        reader = Task {
+            do { try await native.run() } catch { mediaFailed(error, connectionID: connectionID) }
+        }
+        armFrameWatchdog(connectionID: connectionID)
+    }
+
+    private func monitorPlayback(connectionID: UUID) {
+        watchdog?.cancel()
+        watchdog = Task { [weak self, waitForFrameProgress] in
+            while !Task.isCancelled {
+                let previous = self?.native?.lastPresentedFrame
+                do { try await waitForFrameProgress(); try Task.checkCancellation() } catch { return }
+                guard let self, self.connectionID == connectionID, stage == .playing else { return }
+                if native?.lastPresentedFrame == previous {
+                    mediaFailed(URLError(.timedOut), connectionID: connectionID)
+                    return
+                }
+            }
+        }
+    }
+
+    private func receivedProgress(_ percent: Int, connectionID: UUID) {
+        guard connectionID == self.connectionID, stage == .connecting, !ending, percent > (startupProgress ?? -1) else { return }
+        startupProgress = percent
+        if percent > 0 {
+            armFrameWatchdog(connectionID: connectionID)
+        }
+    }
+
+    private func armFrameWatchdog(connectionID: UUID) {
+        watchdog?.cancel()
+        watchdog = Task { [weak self, waitForFrameProgress] in
+            do {
+                try await waitForFrameProgress()
+                try Task.checkCancellation()
+                guard let self, stage == .connecting else { return }
+                mediaFailed(URLError(.timedOut), connectionID: connectionID)
+            } catch {}
+        }
+    }
+
+    private func mediaFailed(_ error: Error = BoosteroidError.invalidResponse, connectionID: UUID) {
+        guard self.connectionID == connectionID, !ending, stage == .connecting || stage == .playing else { return }
+        launchDiagnostic = BoosteroidError.diagnostic(stage == .playing ? "native/stream" : "native/first-frame", error)
+        stage = .cleanupRequired
+        releaseMedia()
+    }
+
+    private func updateDiagnostics() {
+        diagnostics?.cancel()
+        diagnostics = nil
+        diagnosticsID = UUID()
+        lastMetricsTime = nil
+        lastMetricsSample = 0
+        presentedFPS = nil
+        surface?.setDiagnosticsEnabled(stats != .off)
+        guard stats != .off else { return }
+        let id = diagnosticsID
+        diagnostics = Task { [weak self] in
+            while !Task.isCancelled {
+                self?.surface?.captureDiagnostics { [weak self] snapshot in
+                    Task { @MainActor in self?.record(snapshot, id: id) }
+                }
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            }
+        }
+    }
+
+    private func record(_ sample: VideoPipelineSnapshot, id: UUID) {
+        guard id == diagnosticsID else { return }
+        activeCodec = native?.codec
+        decodedAudioRate = native?.decodedAudioRate
+        guard sample.avMetricSamples > lastMetricsSample else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let last = lastMetricsTime, now > last, sample.avMetricSamples == lastMetricsSample + 1 {
+            presentedFPS = Int((Double(max(0, sample.avTotalFrames - sample.avDroppedFrames)) / (now - last)).rounded())
+        }
+        lastMetricsTime = now
+        lastMetricsSample = sample.avMetricSamples
+    }
+
+    func requestSize(_ size: BoosteroidMode) {
+        native?.requestSize(size)
+    }
+
+    var canRejoin: Bool {
+        guard stage == .cleanupRequired, !ending else { return false }
+        switch ownership {
+        case .allocated, .starting: return true
+        default: return false
+        }
+    }
+
+    var canCancelAccountQueue: Bool {
+        if case .restoredQueue = ownership {
+            return stage == .cleanupRequired
+        }
+        return false
+    }
+
+    func endAccountQueue() async {
+        guard canCancelAccountQueue else { return }
+        await requestEnd(.cancelAccountQueue)
+    }
+
+    func cancelRecoveryTarget() {
+        recoveryTarget = nil
+    }
+
+    func confirmRecoveryTarget(_ target: RecoveryTarget) async {
+        guard stage == .cleanupRequired, !ending, recoveryTarget == target else { return }
+        recoveryTarget = nil
+        switch target.action {
+        case .rejoin: rejoin(expectedSessionID: target.sessionID)
+        case .end:
+            await requestEnd(.endTarget(target.sessionID))
+        }
+    }
+
+    func rejoin() {
+        rejoin(expectedSessionID: nil)
+    }
+
+    private func rejoin(expectedSessionID: String?) {
+        guard canRejoin, let surface, let lease, !ending else { return }
+        let sink = surface.nativeFrameSink()
+        stage = .connecting
+        launchDiagnostic = nil
+        endDiagnostic = nil
+        setup = BoosteroidPendingWork { [self] in
+            defer {
+                setup = nil
+                if stage == .cleanupRequired {
+                    ending = false
+                }
+            }
+            do {
+                if let mediaDrain {
+                    operation = "native/close"
+                    try await withBoosteroidTimeout(cleanupTimeout) { try await mediaDrain.wait() }
+                    self.mediaDrain = nil
+                }
+                operation = "rejoin/last-session"
+                let last = try await read { try await $0.lastSession() }
+                guard !ending else { return }
+                let start: BoosteroidAllocation.Start
+                switch ownership {
+                case let .allocated(owned):
+                    if let last, !(last.sessionId == owned.sessionId && last.appId == allocation.gameID && last.live) {
+                        throw BoosteroidError.invalidResponse
+                    }
+                    start = owned
+                case .starting:
+                    guard let last, last.live, last.appId == allocation.gameID,
+                          let id = last.sessionId, BoosteroidAllocation.usableIdentifier(id) else { throw BoosteroidError.invalidResponse }
+                    if let expectedSessionID {
+                        guard expectedSessionID == id else { throw BoosteroidError.invalidResponse }
+                    } else {
+                        recoveryTarget = RecoveryTarget(sessionID: id, action: .rejoin)
+                        stage = .cleanupRequired
+                        return
+                    }
+                    start = .init(sessionId: id, gateways: nil)
+                    ownership = .allocated(start)
+                    await persistence.saveBoosteroidSession(.init(appID: allocation.gameID, sessionID: id, startSubmittedAt: startSubmittedAt), accountID: allocation.accountID)
+                default: return
+                }
+                guard !ending else { return }
+                if lease.serverSessionID != start.sessionId {
+                    self.lease = try coordinator.bindServerSession(lease, to: start.sessionId)
+                }
+                try await connect(start: start, sink: sink)
+            } catch {
+                guard !ending else { return }
+                launchDiagnostic = BoosteroidError.diagnostic(operation, error)
+                stage = .cleanupRequired
+            }
+        }
+    }
+
+    func endFromRecovery() async {
+        guard stage == .cleanupRequired else { return }
+        await requestEnd(.discover)
+    }
+
+    private func requestEnd(_ intent: EndIntent) async {
+        let id = UUID()
+        nextEndIntent = (id, intent)
+        await end()
+        if nextEndIntent?.id == id {
+            nextEndIntent = nil
+        }
+    }
+
+    var isRestoringRecovery: Bool {
+        recoveryOnly && stage == .allocating
+    }
+
+    func didEnterBackground() async {
+        if recoveryOnly, peer == nil {
+            return
+        }
+        switch stage {
+        case .cleanupRequired, .ended, .failed, .ending: return
+        default: await end()
+        }
+    }
+
+    func end() async {
+        guard let lease else { stage = .ended; return }
+        if await coordinator.endServerSessionUsingProvider(lease) {
+            self.lease = nil
+            stage = .ended
+        }
+    }
+
+    private func reconcile() async -> Bool {
+        ending = true
+        if let activityPrompt {
+            dismissActivity(activityPrompt)
+        }
+        stage = .ending
+        let intent = nextEndIntent?.intent ?? .check
+        nextEndIntent = nil
+        recoveryTarget = nil
+        endDiagnostic = nil
+        cleanupOperation = operation
+        queue?.close()
+        var confirmed = false
+        do {
+            confirmed = try await withBoosteroidTimeout(cleanupTimeout) { [self] in
+                try await finishCleanup(intent)
+            }
+        } catch {
+            setup?.cancel()
+            let step = cleanupOperation ?? "cleanup"
+            if (error as? URLError)?.code == .timedOut {
+                endDiagnostic = step + " · " + L10n.text("provider_sync_timed_out")
+            } else {
+                endDiagnostic = BoosteroidError.diagnostic(step, error)
+            }
+            releaseMedia()
+        }
+        if confirmed, wroteJournal {
+            await persistence.saveBoosteroidSession(nil, accountID: allocation.accountID)
+        }
+        stage = confirmed ? .ended : .cleanupRequired
+        cleanupOperation = nil
+        // A late start response still owns its journal write. Keep it from proceeding to playback.
+        ending = setup != nil
+        return confirmed
+    }
+
+    private func finishCleanup(_ intent: EndIntent) async throws -> Bool {
+        try await setup?.wait()
+        let confirmed = try await reconcileOwnership(intent)
+        if confirmed {
+            // If local shutdown takes longer than the deadline, a retry only waits for that shutdown.
+            ownership = .local
+        } else if endDiagnostic == nil {
+            endDiagnostic = (cleanupOperation ?? "cleanup") + " · pending"
+        }
+        cleanupOperation = "native/close"
+        releaseMedia()
+        try await mediaDrain?.wait()
+        mediaDrain = nil
+        return confirmed
+    }
+
+    private func reconcileOwnership(_ intent: EndIntent) async throws -> Bool {
+        try Task.checkCancellation()
+        cleanupOperation = "last-session"
+        var confirmed = false
+        switch ownership {
+        case .local: confirmed = true
+        case .queue:
+            cleanupOperation = "dequeue"
+            do { try await withdrawQueue() } catch {
+                ownership = .restoredQueue
+                throw error
+            }
+            confirmed = true
+        case .restoredQueue:
+            // The account queue may have changed while the app was closed.
+            cleanupOperation = "queue/recovery"
+            if case .cancelAccountQueue = intent {
+                cleanupOperation = "dequeue"
+                try await withdrawQueue()
+                confirmed = true
+            } else {
+                confirmed = try await reconcileRestoredQueue()
+            }
+        case .starting:
+            let last = try await read { try await $0.lastSession() }
+            if case let .endTarget(expected) = intent {
+                guard let last, last.live, last.appId == allocation.gameID, last.sessionId == expected else {
+                    throw BoosteroidError.invalidResponse
+                }
+                let start = BoosteroidAllocation.Start(sessionId: expected, gateways: nil)
+                // The coordinator freezes its lease during End. The journal retains this exact VM if End needs a retry.
+                ownership = .allocated(start)
+                await persistence.saveBoosteroidSession(.init(appID: allocation.gameID, sessionID: expected, startSubmittedAt: startSubmittedAt), accountID: allocation.accountID)
+                confirmed = try await endConfirmedSession(start)
+            } else if let last, last.appId == allocation.gameID, let id = last.sessionId, BoosteroidAllocation.usableIdentifier(id),
+                      last.live, case .discover = intent
+            {
+                recoveryTarget = RecoveryTarget(sessionID: id, action: .end)
+            } else if observedStartBaseline, let last, last.appId == allocation.gameID, let id = last.sessionId,
+                      BoosteroidAllocation.usableIdentifier(id), id != previousSessionID, last.ended
+            {
+                confirmed = try await read { try await $0.activeCount() } == 0
+            } else if let startSubmittedAt, last == nil || last?.ended == true {
+                let remaining = startSubmittedAt.addingTimeInterval(60).timeIntervalSinceNow
+                if remaining > 0 {
+                    endDiagnostic = L10n.text("try_again") + " · " + Duration.seconds(remaining.rounded(.up)).formatted(.units(allowed: [.seconds]))
+                    return false
+                }
+                // Allow time for a submitted start to appear before checking for an absent VM.
+                cleanupOperation = "last-session/live"
+                if try await read({ try await $0.hasNoLiveSession() }) {
+                    try await Task.sleep(for: .seconds(1))
+                    confirmed = try await read { try await $0.hasNoLiveSession() }
+                }
+            }
+        case let .allocated(start):
+            if case .discover = intent {
+                confirmed = try await endConfirmedSession(start)
+            } else {
+                confirmed = try await endAllocatedSession(start)
+            }
+        }
+        return confirmed
+    }
+
+    private func endConfirmedSession(_ start: BoosteroidAllocation.Start) async throws -> Bool {
+        if control == nil, try await finishDetachedSession(start) {
+            return try await observeEnd(start)
+        }
+        return try await endAllocatedSession(start)
+    }
+
+    /// Explicit recovery after losing the native socket. Finish targets the VM recorded for this account.
+    private func finishDetachedSession(_ start: BoosteroidAllocation.Start) async throws -> Bool {
+        cleanupOperation = "last-session"
+        guard let last = try await read({ try await $0.lastSession() }), last.live else { return false }
+        guard last.appId == allocation.gameID, last.sessionId == start.sessionId else {
+            throw BoosteroidError.invalidResponse
+        }
+        cleanupOperation = "session/finish"
+        try Task.checkCancellation()
+        do {
+            try await allocation.finish(sessionID: start.sessionId)
+        } catch let BoosteroidError.status(status, _) where [404, 405, 501].contains(status) {
+            return false
+        } catch {
+            try Task.checkCancellation()
+            endDiagnostic = BoosteroidError.diagnostic("session/finish", error)
+        }
+        return true
+    }
+
+    private func endAllocatedSession(_ start: BoosteroidAllocation.Start) async throws -> Bool {
+        try Task.checkCancellation()
+        let terminate = #"{"type":"settings","action":"terminating"}"#
+        do {
+            let socket: any BoosteroidControlSocket
+            let needsOpen = control == nil
+            if let control {
+                socket = control
+            } else {
+                cleanupOperation = "last-session"
+                if await (try? read { try await $0.confirmedEnd(sessionID: start.sessionId) }) == true {
+                    return true
+                }
+                try Task.checkCancellation()
+                cleanupOperation = "details/gateway"
+                let url = try await read { try await $0.controlURL(for: start, width: mode.width, height: mode.height) }
+                socket = makeSocket(url)
+            }
+            defer {
+                if needsOpen {
+                    socket.close()
+                }
+            }
+            cleanupOperation = "terminate"
+            try await withBoosteroidTimeout(.seconds(5)) {
+                try await withTaskCancellationHandler {
+                    try Task.checkCancellation()
+                    if needsOpen {
+                        try await socket.open()
+                    }
+                    try Task.checkCancellation()
+                    try await socket.send(terminate)
+                } onCancel: { socket.close() }
+            }
+        } catch {
+            try Task.checkCancellation()
+            // A send error can race the server closing the socket after processing End.
+            endDiagnostic = BoosteroidError.diagnostic(cleanupOperation ?? "terminate", error)
+            // A VM that failed provisioning can disappear without ever producing a terminal history row.
+            if case let BoosteroidError.status(status, _) = error, [404, 410].contains(status),
+               let startSubmittedAt, Date().timeIntervalSince(startSubmittedAt) >= 60,
+               try await read({ try await $0.detailsAreGone(sessionID: start.sessionId) })
+            {
+                let last = try await read { try await $0.lastSession() }
+                if last == nil || last?.ended == true, try await read({ try await $0.hasNoLiveSession() }) {
+                    try await Task.sleep(for: .seconds(1))
+                    if try await read({ try await $0.hasNoLiveSession() }) {
+                        return true
+                    }
+                }
+            }
+        }
+        releaseMedia()
+        return try await observeEnd(start)
+    }
+
+    private func observeEnd(_ start: BoosteroidAllocation.Start) async throws -> Bool {
+        cleanupOperation = "last-session"
+        for attempt in 0 ..< 6 {
+            try Task.checkCancellation()
+            do {
+                if try await read({ try await $0.confirmedEnd(sessionID: start.sessionId) }) {
+                    endDiagnostic = nil
+                    return true
+                }
+            } catch let BoosteroidError.status(status, _) where status == 404 || status == 409 || (500 ..< 600).contains(status) {
+                endDiagnostic = "last-session · HTTP \(status)"
+            } catch let error as URLError where error.code != .cancelled {
+                endDiagnostic = BoosteroidError.diagnostic("last-session", error)
+            }
+            if attempt < 5 {
+                try await Task.sleep(for: .seconds(1))
+            }
+        }
+        return false
+    }
+
+    private func withdrawQueue() async throws {
+        do { try await allocation.dequeue() } catch let BoosteroidError.status(401, code) {
+            if let renewTokens {
+                allocation.tokens = try await renewTokens(allocation.tokens)
+            }
+            // Dequeue is account-wide. Leave the next write to an explicit End/reconciliation.
+            throw BoosteroidError.status(401, code: code)
+        }
+    }
+
+    private func reconcileRestoredQueue() async throws -> Bool {
+        let socket = makeSocket(allocation.queueURL)
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(5))
+            socket.close()
+        }
+        defer { timeout.cancel(); socket.close() }
+        try await socket.open()
+        while true {
+            let data = try await socket.receive()
+            switch try BoosteroidQueueEvent(data: data, gameID: allocation.gameID) {
+            case .waiting, .admitted:
+                // This event identifies a game, not which device submitted the account queue entry.
+                return false
+            case .removed: return true
+            case .unrelated: continue
+            }
+        }
+    }
+
+    private func releaseMedia() {
+        connectionID = UUID()
+        if let activityPrompt {
+            dismissActivity(activityPrompt)
+        }
+        stats = .off
+        startupProgress = nil
+        watchdog?.cancel()
+        watchdog = nil
+        if let native {
+            let stopped = native.stop()
+            let receiver = reader
+            mediaDrain = BoosteroidPendingWork {
+                await stopped.value
+                receiver?.cancel()
+            }
+        } else {
+            control?.close()
+            reader?.cancel()
+        }
+        native = nil
+        desktopControls = false
+        keyboardButtonSymbol = nil
+        enteringText = false
+        overlay = false
+        control = nil
+        reader = nil
+        if let peer {
+            coordinator.releaseLocalPeer(peer)
+        }
+        peer = nil
+    }
+}
+
+/// A caller can stop waiting without abandoning the underlying start or native shutdown.
+@MainActor
+private final class BoosteroidPendingWork {
+    private var task: Task<Void, Never>?
+    private var waiters: [UUID: AsyncStream<Void>.Continuation] = [:]
+
+    init(_ operation: @escaping @MainActor () async -> Void) {
+        task = Task { [self] in
+            await operation()
+            task = nil
+            for waiter in waiters.values {
+                waiter.finish()
+            }
+            waiters.removeAll()
+        }
+    }
+
+    func wait() async throws {
+        try Task.checkCancellation()
+        guard task != nil else { return }
+        let id = UUID()
+        let (events, completion) = AsyncStream<Void>.makeStream()
+        waiters[id] = completion
+        defer { waiters.removeValue(forKey: id) }
+        for await _ in events {}
+        try Task.checkCancellation()
+    }
+
+    func cancel() {
+        task?.cancel()
+    }
+}
+
+nonisolated struct BoosteroidSessionRecord: Codable, Equatable, Sendable {
+    let appID: Int
+    let sessionID: String?
+    var awaitingStart = false
+    var previousSessionID: String?
+    var observedStartBaseline: Bool?
+    var startSubmittedAt: Date?
+}

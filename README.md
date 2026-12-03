@@ -161,6 +161,7 @@ not copied between files.
 - [Xbox Cloud Gaming integration](Documentation/XboxCloudGaming.md): clean-room
   boundaries, product flow, compatibility profile, request path, and current
   service behavior.
+- Boosteroid is available for manual testing in Release builds with direct QR sign-in and TV-native playback. [Boosteroid integration](Documentation/Boosteroid.md)
 
 ### Build and contribute
 

@@ -11,6 +11,8 @@ current provider expectations in [GeForce NOW integration](GeForceNOW.md) and
 Review the shared ownership and performance rules in
 [Architecture](Architecture.md) before changing a cross-provider expectation.
 
+For Boosteroid, record real phone approval, controller gameplay with audible audio, confirmed upstream teardown and a subsequent launch on another provider during manual testing of the Release build. The UHD gate also requires measured 2160p60 SDR on the target display. [Boosteroid device matrix](../docs/boosteroid-integration/validation.md#physical-apple-tv-and-archive)
+
 ## Required setup
 
 - A physical supported Apple TV running the release's minimum or newer tvOS

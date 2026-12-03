@@ -1,0 +1,521 @@
+import Foundation
+import GameController
+import Network
+import Synchronization
+import UIKit
+import VideoToolbox
+
+nonisolated enum BoosteroidMode: String, CaseIterable, Identifiable {
+    case fullHD = "1080p AVC"
+    case quadHD = "1440p60 SDR · HEVC"
+    case ultraHD = "2160p60 SDR · HEVC"
+
+    static let preferenceKey = "boosteroid.stream.resolution"
+
+    func available(in modes: [Self]) -> Self {
+        modes.contains(self) ? self : .fullHD
+    }
+
+    var id: Self {
+        self
+    }
+
+    var width: Int {
+        switch self {
+        case .fullHD: 1920
+        case .quadHD: 2560
+        case .ultraHD: 3840
+        }
+    }
+
+    var height: Int {
+        switch self {
+        case .fullHD: 1080
+        case .quadHD: 1440
+        case .ultraHD: 2160
+        }
+    }
+
+    var codec: BoosteroidVideoCodec {
+        self == .fullHD ? .avc : .hevc
+    }
+
+    static func supported(width: Int, height: Int, refreshRate: Int, hardwareHEVC: Bool) -> [Self] {
+        allCases.filter { $0 == .fullHD || (hardwareHEVC && refreshRate >= 60 && width >= $0.width && height >= $0.height) }
+    }
+
+    @MainActor static var deviceModes: [Self] {
+        guard let screen = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first?.screen else { return [.fullHD] }
+        let size = screen.currentMode?.size ?? screen.nativeBounds.size
+        return supported(width: Int(size.width), height: Int(size.height), refreshRate: screen.maximumFramesPerSecond,
+                         hardwareHEVC: VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC))
+    }
+}
+
+nonisolated protocol BoosteroidMediaFlow: Sendable {
+    func run(socket: any BoosteroidControlSocket, receive: @escaping @Sendable (Data) async throws -> Void) async throws
+}
+
+final nonisolated class BoosteroidDatagramFlow: BoosteroidMediaFlow {
+    private let connection: NWConnection
+    private let sleep: @Sendable (Duration) async throws -> Void
+
+    init(host: String, port: UInt16, sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) throws {
+        self.sleep = sleep
+        guard let port = NWEndpoint.Port(rawValue: port), port.rawValue != 0 else { throw BoosteroidError.invalidResponse }
+        connection = NWConnection(host: NWEndpoint.Host(host), port: port, using: .udp)
+    }
+
+    func run(socket: any BoosteroidControlSocket, receive: @escaping @Sendable (Data) async throws -> Void) async throws {
+        connection.start(queue: DispatchQueue(label: "CloudNow.Boosteroid.UDP", qos: .userInteractive))
+        let keepalive = Task {
+            for index in 0 ..< Int.max {
+                try Task.checkCancellation()
+                let payload = index < 10 ? "ping" : #"{"type":"keepalive"}"#
+                connection.send(content: Data(payload.utf8), completion: .idempotent)
+                try await sleep(index < 9 ? .milliseconds(100) : .seconds(10))
+            }
+        }
+        defer { keepalive.cancel(); connection.cancel() }
+        var associated = false
+        try await withTaskCancellationHandler {
+            while !Task.isCancelled {
+                let data = try await Self.receiveDatagram { reply in
+                    connection.receiveMessage { data, _, _, error in reply(data, error) }
+                }
+                try Task.checkCancellation()
+                if associated {
+                    try await receive(data)
+                } else if data.count <= 4096, let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                          object["type"] as? String == "settings", let action = object["action"] as? String,
+                          action != "terminating", let text = String(data: data, encoding: .utf8)
+                {
+                    try await socket.send(text)
+                    associated = true
+                }
+            }
+        } onCancel: { self.connection.cancel() }
+    }
+
+    static func receiveDatagram(_ receive: (@escaping @Sendable (Data?, NWError?) -> Void) -> Void) async throws -> Data {
+        let outstanding = Mutex<CheckedContinuation<Data, Error>?>(nil)
+        @Sendable func takeReply() -> CheckedContinuation<Data, Error>? {
+            outstanding.withLock { stored in
+                let reply = stored
+                stored = nil
+                return reply
+            }
+        }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let installed = outstanding.withLock { stored in
+                    guard !Task.isCancelled else { return false }
+                    stored = continuation
+                    return true
+                }
+                guard installed else { continuation.resume(throwing: CancellationError()); return }
+                receive { data, error in
+                    guard let reply = takeReply() else { return }
+                    if let error {
+                        reply.resume(throwing: error)
+                    } else if let data {
+                        reply.resume(returning: data)
+                    } else {
+                        reply.resume(throwing: BoosteroidError.invalidResponse)
+                    }
+                }
+            }
+        } onCancel: {
+            takeReply()?.resume(throwing: CancellationError())
+        }
+    }
+}
+
+@MainActor
+final class BoosteroidNativeTransport {
+    private struct Endpoint: Equatable {
+        let ip: String
+        let video: UInt16
+        let audio: UInt16
+    }
+
+    private let socket: any BoosteroidControlSocket
+    private let makeFlow: @Sendable (String, UInt16) throws -> any BoosteroidMediaFlow
+    var lastPresentedFrame: ContinuousClock.Instant? {
+        presentationEpoch.lastFrame
+    }
+
+    private var stopped: Task<Void, Never>?
+    private var presentationEpoch = BoosteroidPresentationEpoch()
+    private let mode: BoosteroidMode
+    private let present: @Sendable (CVPixelBuffer) -> Void
+    private let failure: () -> Void
+    private let menu: () -> Void
+    private let ready: () -> Void
+    private var key: BoosteroidMediaKey?
+    private var endpoint: Endpoint?
+    private(set) var codec: BoosteroidVideoCodec?
+    var decodedAudioRate: Double? {
+        audio?.decodedAudioRate
+    }
+
+    private var version = 0
+    private var tasks: [Task<Void, Never>] = []
+    private var draining: Task<Void, Never>?
+    private var audio: BoosteroidAudioPlayer?
+    private struct ControlBatch {
+        let messages: [String]
+        let confirmsText: Bool
+    }
+
+    private var controls: AsyncStream<ControlBatch>.Continuation?
+    private var textCompletion: (@MainActor @Sendable (ControllerTextEntrySubmissionResult) -> Void)?
+    var isSendingText: Bool {
+        textCompletion != nil
+    }
+
+    private var keyboardConnected = false
+    private var cursorVisible = false
+    private let activityRequested: (Int) -> Void
+    private let startupProgress: (Int) -> Void
+    private let keyboard: () -> Void
+    private let keyboardSymbolChanged: (String?) -> Void
+    private var writer: Task<Void, Never>?
+    private let controllers: () -> [GCController]
+    private var gamepad: BoosteroidGamepad?
+    private var generation = UUID()
+    private var lastRecovery = ContinuousClock.now - .seconds(1)
+    private var receivedFrame = false
+    private var closed = false
+    private var overlayVisible = false
+
+    init(socket: any BoosteroidControlSocket, mode: BoosteroidMode, present: @escaping @Sendable (CVPixelBuffer) -> Void,
+         menu: @escaping () -> Void, ready: @escaping () -> Void, failure: @escaping () -> Void,
+         keyboard: @escaping () -> Void = {}, keyboardSymbolChanged: @escaping (String?) -> Void = { _ in },
+         startupProgress: @escaping (Int) -> Void = { _ in }, activityRequested: @escaping (Int) -> Void = { _ in }, controllers: @escaping () -> [GCController] = GCController.controllers,
+         makeFlow: @escaping @Sendable (String, UInt16) throws -> any BoosteroidMediaFlow = { try BoosteroidDatagramFlow(host: $0, port: $1) })
+    {
+        self.activityRequested = activityRequested
+        self.startupProgress = startupProgress
+        self.keyboard = keyboard
+        self.keyboardSymbolChanged = keyboardSymbolChanged
+        self.controllers = controllers
+        self.makeFlow = makeFlow
+        self.socket = socket
+        self.mode = mode
+        self.present = present
+        self.menu = menu
+        self.ready = ready
+        self.failure = failure
+    }
+
+    func run() async throws {
+        try await socket.open()
+        guard !closed else { throw CancellationError() }
+        let (stream, continuation) = AsyncStream<ControlBatch>.makeStream(bufferingPolicy: .bufferingOldest(512))
+        controls = continuation
+        writer = Task {
+            do { for await batch in stream {
+                for message in batch.messages {
+                    try Task.checkCancellation()
+                    try await socket.send(message)
+                }
+                if batch.confirmsText {
+                    finishText(.accepted)
+                }
+            } } catch {
+                controls?.finish()
+                controls = nil
+                finishText(.sendFailed)
+                if !closed {
+                    failure()
+                }
+            }
+        }
+        queue(["type": "stream", "action": "page", "is_visible": true])
+        while !closed {
+            let data = try await socket.receive()
+            guard !closed else { return }
+            try handle(data)
+        }
+    }
+
+    private func queue(_ message: [String: Any]) {
+        guard let controls, let data = try? JSONSerialization.data(withJSONObject: message),
+              let text = String(data: data, encoding: .utf8) else { return }
+        if case .dropped = controls.yield(ControlBatch(messages: [text], confirmsText: false)) {
+            failure()
+        }
+    }
+
+    func setDesktop(_ enabled: Bool) {
+        gamepad?.setDesktop(enabled)
+    }
+
+    func sendText(_ text: String, completion: @escaping @MainActor @Sendable (ControllerTextEntrySubmissionResult) -> Void) {
+        let events: [KeyboardReplayEvent]
+        switch KeyboardReplayPlanner.plan(for: text, keyboardLayout: KeyboardReplayLayout.englishUS.rawValue, appendEnter: false) {
+        case let .supported(plan): events = plan.events
+        case .unsupportedCharacters: completion(.unsupportedCharacters); return
+        case .unsupportedLayout: completion(.unsupportedKeyboardLayout); return
+        case .tooLong: completion(.tooLong); return
+        }
+        sendKeys(events.map { (Int($0.virtualKey), $0.down) }, completion: completion)
+    }
+
+    func sendEditingKey(_ key: ControllerTextEditingKey, completion: @escaping @MainActor @Sendable (ControllerTextEntrySubmissionResult) -> Void) {
+        sendKeys([(key.rawValue, true), (key.rawValue, false)], completion: completion)
+    }
+
+    private func sendKeys(_ keys: [(code: Int, down: Bool)], completion: @escaping @MainActor @Sendable (ControllerTextEntrySubmissionResult) -> Void) {
+        guard let controls, let desktop = gamepad?.desktop, !closed, textCompletion == nil else {
+            completion(.sendFailed)
+            return
+        }
+        var frames: [[String: Any]] = []
+        if !keyboardConnected {
+            frames.append(["type": "keyboard", "action": "connected", "CapslockState": false, "NumlockState": false,
+                           "LShiftBtnState": false, "RShiftBtnState": false, "LCtrlBtnState": false, "RCtrlBtnState": false,
+                           "LAltBtnState": false, "RAltBtnState": false])
+        }
+        for key in keys {
+            frames.append(["type": "keyboard", "action": "button", "code": key.code, "isPressed": key.down,
+                           "id_cmd": desktop.nextCommandID(), "from_udp": false])
+        }
+        do {
+            let messages = try frames.map { frame in
+                let data = try JSONSerialization.data(withJSONObject: frame)
+                guard let message = String(data: data, encoding: .utf8) else { throw BoosteroidError.invalidResponse }
+                return message
+            }
+            textCompletion = completion
+            if case .enqueued = controls.yield(ControlBatch(messages: messages, confirmsText: true)) {
+                keyboardConnected = true
+            } else {
+                finishText(.sendFailed)
+            }
+        } catch {
+            completion(.sendFailed)
+        }
+    }
+
+    private func finishText(_ result: ControllerTextEntrySubmissionResult) {
+        let completion = textCompletion
+        textCompletion = nil
+        completion?(result)
+    }
+
+    func setOverlay(_ visible: Bool) {
+        overlayVisible = visible
+        gamepad?.setOverlay(visible)
+    }
+
+    func confirmActivity() {
+        queue(["type": "settings", "action": "activity", "value": "I am here"])
+    }
+
+    func requestSize(_ size: BoosteroidMode) {
+        guard size.width <= mode.width else { return }
+        queue(["type": "stream", "action": "screenSize", "value": ["width": size.width, "height": size.height]])
+    }
+
+    private func handle(_ data: Data) throws {
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        switch (object["type"] as? String, object["action"] as? String) {
+        case ("stream", "getstatus"):
+            queue(["type": "stream", "action": "status", "value": "ok",
+                   "params": ["ver": "2.6.9", "proto": 5, "type": "tvOS", "gpu": "Apple", "codec": mode.codec.rawValue,
+                              "hdr": false, "framerate_max": 60, "bitrate_max": 0]])
+        case ("stream", "setstatus"):
+            let value: [String: Any]? = if let json = object["value"] as? String {
+                try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+            } else {
+                object["value"] as? [String: Any]
+            }
+            guard let value, let name = (value["codec"] as? String)?.lowercased(),
+                  let codec = BoosteroidVideoCodec(rawValue: name), let version = value["proto"] as? Int,
+                  value["hdr"] as? Bool != true, codec == .avc || mode.codec == .hevc else { throw BoosteroidError.invalidResponse }
+            guard codec != self.codec || version != self.version else { return }
+            self.codec = codec
+            self.version = version
+            if gamepad == nil {
+                let gamepad = BoosteroidGamepad(controllers: controllers, send: { [weak self] in self?.queue($0) }, menu: menu, keyboard: keyboard, keyboardSymbolChanged: keyboardSymbolChanged)
+                self.gamepad = gamepad
+                gamepad.desktop.setCursorVisible(cursorVisible)
+                gamepad.setOverlay(overlayVisible)
+                gamepad.start()
+            }
+            try configureMedia()
+        case ("stream", "key"):
+            guard let hex = object["value"] as? String else { throw BoosteroidError.invalidResponse }
+            let next = try BoosteroidMediaKey(hex: hex)
+            queue(["type": "stream", "action": "key", "value": "ok"])
+            guard next != key else { return }
+            key = next
+            try configureMedia()
+        case ("settings", "udpforward"):
+            guard let ip = object["ip"] as? String, IPv4Address(ip) != nil || IPv6Address(ip) != nil,
+                  let v = object["videoport"] as? Int, let a = object["audioport"] as? Int, v != a,
+                  let video = UInt16(exactly: v), let audio = UInt16(exactly: a), video > 0, audio > 0 else { throw BoosteroidError.invalidResponse }
+            let next = Endpoint(ip: ip, video: video, audio: audio)
+            guard next != endpoint else { return }
+            endpoint = next
+            try configureMedia()
+        case ("controller", "connected"):
+            if let name = object["name"] as? String, let id = object["id"] as? Int {
+                gamepad?.acknowledge(name: name, id: id)
+            }
+        case ("cursor", "state"):
+            if let visible = object["isVisible"] as? Bool {
+                cursorVisible = visible
+                gamepad?.desktop.setCursorVisible(visible)
+            }
+        case ("message", "activity"):
+            if let time = object["time"] as? NSNumber, CFGetTypeID(time) != CFBooleanGetTypeID(),
+               let minutes = Int32(exactly: time.doubleValue), minutes > 0
+            {
+                activityRequested(Int(minutes))
+            }
+        case ("settings", "progress"):
+            if let value = object["value"] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(),
+               (0 ... 100).contains(value.doubleValue)
+            {
+                startupProgress(value.intValue)
+            }
+        case ("settings", "terminating"): throw BoosteroidError.expired
+        default: break
+        }
+    }
+
+    private func configureMedia() throws {
+        stopMedia()
+        guard let key, let endpoint, let codec else { return }
+        let epoch = generation
+        let videoFlow = try makeFlow(endpoint.ip, endpoint.video)
+        let audioFlow = try makeFlow(endpoint.ip, endpoint.audio)
+        let audio = try BoosteroidAudioPlayer { [weak self] in
+            guard let self, generation == epoch else { return }
+            failure()
+        }
+        self.audio = audio
+        let fence = BoosteroidPresentationEpoch()
+        presentationEpoch = fence
+        let video = BoosteroidVideoDecoder(codec: codec, requireHardware: mode != .fullHD, present: { [weak self, present] buffer in
+            guard fence.submit(buffer, to: present) else { return }
+            Task { @MainActor in
+                if let self, self.generation == epoch, !self.receivedFrame {
+                    self.receivedFrame = true; self.ready()
+                }
+            }
+        })
+        let version = version
+        tasks.append(Task { [weak self, socket] in
+            do {
+                try await videoFlow.run(socket: socket) { [weak self] data in
+                    if await video.receive(data, key: key) {
+                        await self?.requestKeyframe(epoch: epoch)
+                    }
+                }
+            } catch {
+                if !Task.isCancelled, self?.generation == epoch {
+                    self?.failure()
+                }
+            }
+            await video.stop()
+        })
+        tasks.append(Task { [weak self, socket] in
+            do {
+                try await audioFlow.run(socket: socket) { [weak self] data in
+                    await self?.receiveAudio(data, epoch: epoch, version: version, key: key)
+                }
+            } catch {
+                if !Task.isCancelled, self?.generation == epoch {
+                    self?.failure()
+                }
+            }
+        })
+    }
+
+    private func receiveAudio(_ data: Data, epoch: UUID, version: Int, key: BoosteroidMediaKey) {
+        guard generation == epoch else { return }
+        audio?.receive(data, version: version, key: key)
+    }
+
+    private func requestKeyframe(epoch: UUID) {
+        guard generation == epoch, .now - lastRecovery >= .milliseconds(400) else { return }
+        lastRecovery = .now
+        queue(["type": "stream", "action": "lostkeyframe"])
+    }
+
+    private func stopMedia() {
+        presentationEpoch.invalidate()
+        generation = UUID()
+        if !tasks.isEmpty {
+            let stopped = tasks, previous = draining
+            stopped.forEach { $0.cancel() }
+            tasks.removeAll()
+            draining = Task {
+                await previous?.value
+                for task in stopped {
+                    await task.value
+                }
+            }
+        }
+        audio?.stop()
+        audio = nil
+    }
+
+    @discardableResult
+    func stop() -> Task<Void, Never> {
+        if let stopped {
+            return stopped
+        }
+        closed = true
+        finishText(.sendFailed)
+        gamepad?.stop()
+        gamepad = nil
+        controls?.finish()
+        controls = nil
+        let sender = writer
+        writer = nil
+        stopMedia()
+        let receivers = draining
+        let stopped = Task { [socket] in
+            let deadline = Task {
+                try await Task.sleep(for: .milliseconds(500))
+                sender?.cancel()
+                socket.close()
+            }
+            await sender?.value
+            deadline.cancel()
+            socket.close()
+            await receivers?.value
+        }
+        self.stopped = stopped
+        return stopped
+    }
+}
+
+/// A decoder may finish its synchronous VideoToolbox callback during a key change or teardown.
+/// Fence delivery and report only the first frame back to the UI actor.
+private final nonisolated class BoosteroidPresentationEpoch: Sendable {
+    private enum State { case waiting, active, invalid }
+    private let state = Mutex((phase: State.waiting, lastFrame: ContinuousClock.Instant?.none))
+    var lastFrame: ContinuousClock.Instant? {
+        state.withLock { $0.lastFrame }
+    }
+
+    func submit(_ frame: CVPixelBuffer, to sink: @Sendable (CVPixelBuffer) -> Void) -> Bool {
+        state.withLock { state in
+            guard state.phase != .invalid else { return false }
+            sink(frame)
+            let first = state.phase == .waiting
+            state = (.active, .now)
+            return first
+        }
+    }
+
+    func invalidate() {
+        state.withLock { $0.phase = .invalid }
+    }
+}

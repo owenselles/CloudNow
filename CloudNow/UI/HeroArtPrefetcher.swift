@@ -314,6 +314,13 @@ actor ArtworkImagePipeline {
         removeCachedImages(for: .heroArt)
     }
 
+    #if DEBUG
+        func cacheFixtureArtwork(_ image: CGImage, for url: URL, maxPixelSize: Int) {
+            let key = Self.cacheKey(url: url, maxPixelSize: maxPixelSize, networkCachePolicy: .ephemeral)
+            insert(image, for: key, kind: Self.artworkKind(maxPixelSize: maxPixelSize))
+        }
+    #endif
+
     private func permitsNewLoads(for kind: ArtworkKind, maxPixelSize: Int) -> Bool {
         switch memoryEvent {
         case .foreground:

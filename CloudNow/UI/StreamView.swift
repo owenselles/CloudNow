@@ -410,7 +410,8 @@ struct StreamView: View {
 
                     if overlayState == .textEntry {
                         ControllerTextEntryOverlay(
-                            streamController: streamController,
+                            instructions: L10n.text("controller_text_entry_instructions"),
+                            submitText: streamController.submitControllerTextEntry,
                             onCancel: cancelControllerTextEntry,
                             onAccepted: { setOverlayState(.none) }
                         )
@@ -1533,15 +1534,26 @@ struct StreamView: View {
 }
 
 /// Owns text editing state so each keystroke invalidates only this small overlay.
-private struct ControllerTextEntryOverlay: View {
+enum ControllerTextEditingKey: Int, CaseIterable {
+    case backspace = 8
+    case enter = 13
+
+    var symbol: String {
+        self == .enter ? "return" : "delete.left"
+    }
+}
+
+struct ControllerTextEntryOverlay: View {
     private enum FocusTarget: Hashable {
         case field
         case send
     }
 
-    let streamController: GFNStreamController
+    let instructions: String?
+    let submitText: (String, @escaping @MainActor @Sendable (ControllerTextEntrySubmissionResult) -> Void) -> Void
     let onCancel: () -> Void
     let onAccepted: () -> Void
+    var sendEditingKey: ((ControllerTextEditingKey, @escaping @MainActor @Sendable (ControllerTextEntrySubmissionResult) -> Void) -> Void)?
 
     @State private var text = ""
     @State private var validationMessage: String?
@@ -1555,10 +1567,12 @@ private struct ControllerTextEntryOverlay: View {
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.center)
 
-            Text(L10n.text("controller_text_entry_instructions"))
-                .font(.body)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+            if let instructions {
+                Text(instructions)
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
 
             VStack(spacing: 12) {
                 TextField(L10n.text("controller_text_entry_placeholder"), text: $text)
@@ -1589,6 +1603,23 @@ private struct ControllerTextEntryOverlay: View {
             .frame(maxWidth: .infinity)
 
             HStack(spacing: 20) {
+                if let sendEditingKey {
+                    ForEach(ControllerTextEditingKey.allCases, id: \.self) { key in
+                        Button {
+                            isSending = true
+                            sendEditingKey(key) { result in
+                                isSending = false
+                                validationMessage = result == .accepted ? nil : L10n.text("controller_text_entry_send_failed")
+                                if key == .enter, result == .accepted {
+                                    onAccepted()
+                                }
+                            }
+                        } label: {
+                            Image(systemName: key.symbol)
+                        }
+                        .disabled(isSending || !text.isEmpty)
+                    }
+                }
                 Button(L10n.text("cancel"), action: onCancel)
                     .buttonStyle(.bordered)
                     .disabled(isSending)
@@ -1630,7 +1661,7 @@ private struct ControllerTextEntryOverlay: View {
         isSending = true
         validationMessage = nil
         focus = nil
-        streamController.submitControllerTextEntry(text) { result in
+        submitText(text) { result in
             isSending = false
             switch result {
             case .accepted:

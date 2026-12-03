@@ -84,6 +84,8 @@ preferences, so a newly changed default does not overwrite a previous choice.
 | Save in-game settings | Plan dependent | Not exposed |
 | Xbox accessibility preferences | Not exposed | Text to speech, magnifier, high contrast |
 
+Boosteroid saves the resolution ceiling under **Settings → Stream Quality → Resolution**. The default is 1080p AVC. The 1440p60 and 2160p60 SDR options depend on the TV output and hardware HEVC capability. [Boosteroid player modes](Boosteroid.md#what-the-player-requests)
+
 ## Adaptive frame pacing
 
 GeForce NOW and Xbox each save this preference separately. It defaults to Off

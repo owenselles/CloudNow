@@ -1,0 +1,44 @@
+# Boosteroid on Apple TV
+
+Boosteroid is selectable in Debug and Release builds. The Release build supports manual testing on Apple TV, from phone QR sign-in through session teardown. Live gameplay and delivered quality are pending manual verification.
+
+## From the chooser to a game
+
+Choose **Boosteroid** and scan the TV’s QR code with a phone. Complete sign-in on Boosteroid. **New Code** replaces the current challenge and **Cancel** stops polling and returns to the service chooser. Once CloudNow verifies the account and saves its access and refresh credentials in the device’s Boosteroid Keychain record, **Library** shows the installed games for that account.
+
+On return, CloudNow uses the saved access token to check the account with Boosteroid. A rejected access token or a record from an older build triggers renewal. If the service rotates the credentials, CloudNow keeps the replacement in the Keychain while it verifies the same account. An interrupted profile check can resume after relaunch. Boosteroid’s account-session list tracks the device login separately from these credential checks and from running game sessions. A sign-in failure shows the failing step and, when available, the HTTP status.
+
+Search or refresh the library, select a game, connect an extended controller, and choose **Play**. The service menu and **Settings** both support provider switching. Returning to Boosteroid restores its saved account. **Sign Out** applies to that account.
+
+## What the player requests
+
+| Mode | Availability |
+|---|---|
+| 1080p AVC | Default for a new session |
+| 1440p60 SDR or 2160p60 SDR | Requires a display mode with sufficient dimensions, at least 60 Hz display capability and hardware HEVC decoding |
+
+Choose **Settings → Stream Quality → Resolution** to set the session ceiling for Boosteroid games. CloudNow saves the choice and uses 1080p if the current output cannot support it. The pause menu can request a lower size and restore the ceiling. Statistics show decoded dimensions and renderer frame rate when measurements are available. Standard statistics can also show the negotiated codec and decoded stereo Opus sample rate. On the simulator, generated AVC and HEVC pictures reached 3840 × 2160 and generated Opus decoded to 48 kHz stereo. Sustained 2160p60 delivery and audible output require a live device run.
+
+The player uses the TV queue and token-only V2 start, a native WebSocket for control and gamepad events, and separate UDP flows for video and audio. Gameplay input begins when the server assigns the controller an ID. The shared CloudNow player surface presents decoded frames, and the pause overlay takes ownership of local navigation.
+
+While connecting, CloudNow displays save-loading progress when the gateway supplies it. Each percentage increase renews the 30-second wait for video. If loading stalls, the existing session remains available for recovery.
+
+## Using a desktop launcher
+
+If Steam opens on its desktop screen, press Back on the Siri Remote or Share + Options on a DualShock 4. Choose **Keyboard & Mouse**. Move the cursor with the right stick and press R3 to click. On a DualShock 4 or DualSense you can also slide a finger on the touchpad and press the pad to click or drag. The gateway controls cursor visibility.
+
+Open Steam’s upper-right Big Picture button with the pointer, or select a text field and press Triangle (Y). In desktop mode, **Type with Apple TV Keyboard** shows the shortcut symbol supplied by tvOS for the active controller. Steam may show Xbox button prompts when you use a DualShock. Choose **Send** to type the reviewed text into the focused remote field. CloudNow maps it to a US keyboard. Open the keyboard with an empty draft to send Backspace or Return separately. Choose **Controller** in the pause menu to return the stick and R3 to the game.
+
+## Ending a session
+
+**Cancel** withdraws a queued launch. During playback, open the pause menu and choose **End Session**. CloudNow checks for a matching terminal session and zero active sessions before releasing a known allocation. If cleanup is pending, **Library** or the remote’s Back button returns to the games. Select **Session cleanup pending** in the library to reopen the existing player. **Rejoin Session** connects to the recorded game on the same VM. If the start reply was lost and Boosteroid reports a live session for that game, CloudNow asks whether to use it. The session may be open on another device. Confirm Rejoin or End to act on the identified session. CloudNow checks that the same session is still live before proceeding. **End Session** checks and ends the outstanding allocation. For a restored queue, **Cancel this account’s Boosteroid queue entry** explicitly withdraws the current account-wide entry after confirmation. The TV shows which launch or cleanup step failed, including an HTTP status or service code when available.
+
+Pressing Home on the recovery screen keeps the game available for Rejoin. If you lose access to the account, choose another service from the sign-in screen. CloudNow remembers that choice and retains the Boosteroid recovery record. If contact with the queue is lost, cancelling requires confirmation because it withdraws the account’s current queue entry, which another device may be using.
+
+When Boosteroid asks **Are you still playing?**, choose **Keep Playing** before the countdown expires to send a reply. Back dismisses the question.
+
+While **Checking session status…** is on screen, **Library** or the remote’s Back button returns to your games. The same cleanup continues in the background. Its library entry clears when CloudNow confirms End. If the check times out, reopen the entry and choose **End Session** to retry. If the native connection is gone, an explicit End can use the session finish endpoint after Boosteroid identifies the same live game and VM. CloudNow keeps the entry until it can confirm release. The status line identifies the step that timed out. Rejoin is available when CloudNow has a recoverable game and the original start has settled.
+
+If Boosteroid rejects a start, CloudNow withdraws the admitted queue entry. If the start response was lost before CloudNow received a session ID, End checks the account’s session history. After a minute, an empty or ended history together with two checks showing no live game and zero active sessions can clear the pending start. For older records, the minute starts when CloudNow first opens recovery after the update. The account keeps its recovery record across restarts until CloudNow can confirm the outcome.
+
+A tester on Apple TV 4K (3rd generation) confirmed QR sign-in, gameplay with sound at the 1080p setting, provider switching with the same account, recovery End confirmed in Boosteroid, and 2160p at 60 FPS on their display. The verification record includes the separate simulator codec and audio results. [Fixture results and physical validation](../docs/boosteroid-integration/validation.md)
