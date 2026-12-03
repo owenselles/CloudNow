@@ -408,9 +408,13 @@ class GamesViewModel {
     }
 
     var maximumDisplayFramesPerSecond: Int {
-        UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .first?.screen.maximumFramesPerSecond ?? 60
+        #if os(tvOS)
+            UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .first?.screen.maximumFramesPerSecond ?? 60
+        #else
+            90
+        #endif
     }
 
     // MARK: Computed — Games
@@ -515,7 +519,7 @@ class GamesViewModel {
 
         // tvOS currently caps at 60 Hz; clamp any saved value to the screen maximum.
         // If Apple raises the cap in a future tvOS release this will automatically unlock.
-        let screenMax = (UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.screen.maximumFramesPerSecond) ?? 60
+        let screenMax = maximumDisplayFramesPerSecond
         if streamSettings.fps > screenMax {
             streamSettings.fps = screenMax
         }

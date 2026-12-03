@@ -463,6 +463,9 @@ struct StreamView: View {
             .onChange(of: overlayState) { _, state in
                 streamController.setOverlayInputPaused(state != .none)
             }
+        #if os(visionOS)
+            .capturesVisionOSGamepadEvents(overlayState == .none && !showExitConfirmation)
+        #endif
             .alert(L10n.text("end_session_title"), isPresented: $showExitConfirmation) {
                 Button(L10n.text("end_session"), role: .destructive) { disconnect() }
                 Button(L10n.text("keep_playing"), role: .cancel) {}

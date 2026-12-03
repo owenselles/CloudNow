@@ -170,6 +170,9 @@ final class VideoSurfaceView: UIView {
     private var activeRemoteTouch: UITouch?
     private var lastRemoteTouchLocation: CGPoint?
     private var remoteSelectMouseDown = false
+    #if os(visionOS)
+        private let gameControllerInteraction = GCEventInteraction()
+    #endif
 
     private static let remoteTouchSensitivity: CGFloat = 1.0
 
@@ -207,6 +210,9 @@ final class VideoSurfaceView: UIView {
             if overlayVisible {
                 cancelRemoteMouseTracking()
             }
+            #if os(visionOS)
+                gameControllerInteraction.handledEventTypes = overlayVisible ? [] : .gamepad
+            #endif
         }
     }
 
@@ -307,6 +313,11 @@ final class VideoSurfaceView: UIView {
         backgroundColor = .black
         displayLayer.videoGravity = .resizeAspectFill
         displayLayer.controlTimebase = nil
+        #if os(visionOS)
+            gameControllerInteraction.handledEventTypes = overlayVisible ? [] : .gamepad
+            gameControllerInteraction.receivesEventsInView = false
+            addInteraction(gameControllerInteraction)
+        #endif
 
         let sampleBufferRenderer = displayLayer.sampleBufferRenderer
         renderer.sampleBufferRenderer = sampleBufferRenderer
@@ -1016,8 +1027,12 @@ struct VideoSurfaceViewRepresentable: UIViewControllerRepresentable {
         // Route controller input to the GameController layer during gameplay so the
         // overlay trigger button can be sampled. Switch to the responder chain only
         // while the overlay is visible so SwiftUI focus navigation works there.
+        let wasShowingOverlay = vc.videoSurface.overlayVisible
         vc.controllerUserInteractionEnabled = showOverlay
         vc.videoSurface.overlayVisible = showOverlay
+        if wasShowingOverlay, !showOverlay, vc.videoSurface.window != nil {
+            vc.videoSurface.becomeFirstResponder()
+        }
     }
 
     static func dismantleUIViewController(_ vc: StreamingViewController, coordinator _: ()) {
