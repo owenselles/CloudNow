@@ -1,4 +1,5 @@
 import CoreMedia
+import CoreVideo
 import Foundation
 @preconcurrency import LiveKitWebRTC
 import os.log
@@ -25,6 +26,11 @@ nonisolated enum H265AnnexBConverter {
     private static let vpsType: UInt8 = 32
     private static let spsType: UInt8 = 33
     private static let ppsType: UInt8 = 34
+    private static let irapTypes: ClosedRange<UInt8> = 16 ... 21
+
+    static func containsIRAP(_ nalus: [NALUnit]) -> Bool {
+        nalus.contains { irapTypes.contains($0.type) }
+    }
 
     static func nalUnits(in data: Data) -> [NALUnit] {
         data.withUnsafeBytes { rawBuffer in
@@ -170,6 +176,77 @@ nonisolated enum H265AnnexBConverter {
     }
 }
 
+/// Tracks pixel-format candidates for a VideoToolbox H.265 format description until
+/// the first frame decodes successfully.
+///
+/// VideoToolbox can accept an unsupported `kCVPixelBufferPixelFormatTypeKey` during
+/// `VTDecompressionSessionCreate` and only reject it when the first frame decodes
+/// (for example `kCVReturnInvalidPixelFormat`). Keeping the remaining candidates active
+/// until the first decoded frame lets the decoder advance and retry on the next keyframe.
+nonisolated struct H265PixelFormatFallback: Equatable, Sendable {
+    private(set) var candidates: [OSType?] = [nil]
+    private(set) var currentIndex = 0
+    private(set) var hasConfirmedOutput = false
+    private(set) var requiresKeyframe = false
+
+    mutating func reset(candidates: [OSType?]) {
+        self.candidates = candidates.isEmpty ? [nil] : candidates
+        currentIndex = 0
+        hasConfirmedOutput = false
+        requiresKeyframe = false
+    }
+
+    var currentCandidate: OSType? {
+        candidates[min(currentIndex, candidates.count - 1)]
+    }
+
+    mutating func select(index: Int) {
+        currentIndex = min(max(0, index), candidates.count - 1)
+    }
+
+    mutating func consumePendingKeyframe() {
+        requiresKeyframe = false
+    }
+
+    mutating func markFirstFrameDecoded() {
+        hasConfirmedOutput = true
+        requiresKeyframe = false
+    }
+
+    /// Advances to the next candidate if an output-format rejection occurs before the
+    /// first decoded frame. Returns `true` when another candidate is available and the
+    /// caller should tear down the session and retry from the next keyframe.
+    mutating func advanceOnFormatRejection(
+        decodeStatus: OSStatus,
+        outputStatus: OSStatus?
+    ) -> Bool {
+        let rejected = Self.isOutputFormatRejection(decodeStatus)
+            || (outputStatus.map(Self.isOutputFormatRejection) ?? false)
+        guard !hasConfirmedOutput,
+              rejected,
+              currentIndex + 1 < candidates.count
+        else {
+            return false
+        }
+        currentIndex += 1
+        requiresKeyframe = true
+        return true
+    }
+
+    static func isOutputFormatRejection(_ status: OSStatus) -> Bool {
+        switch status {
+        case OSStatus(kCVReturnInvalidPixelFormat),
+             OSStatus(kCVReturnPixelBufferNotMetalCompatible),
+             kVTPixelTransferNotSupportedErr,
+             kVTPixelTransferNotPermittedErr,
+             kVTVideoDecoderUnsupportedDataFormatErr:
+            true
+        default:
+            false
+        }
+    }
+}
+
 /// VideoToolbox H.265 decoder that preserves bit depth and colorimetry.
 ///
 /// LiveKitWebRTC's built-in `LKRTCVideoDecoderH265` pins its VideoToolbox output to 8-bit
@@ -181,10 +258,20 @@ nonisolated enum H265AnnexBConverter {
 /// release this class can be deleted and `CloudVideoDecoderFactory` reverted to the default
 /// decoder.
 final nonisolated class CloudVideoDecoderH265: NSObject, LKRTCVideoDecoder, @unchecked Sendable {
+    private let pixelFormatProvider: @Sendable (CMVideoFormatDescription) -> [OSType?]
     private var callback: RTCVideoDecoderCallback?
     private var videoFormat: CMVideoFormatDescription?
     private var parameterSetSignature: [Data]?
     private var session: VTDecompressionSession?
+    private var pixelFormatFallback = H265PixelFormatFallback()
+
+    init(
+        pixelFormatProvider: @escaping @Sendable (CMVideoFormatDescription) -> [OSType?] =
+            CloudVideoDecoderH265.preferredPixelFormats(for:)
+    ) {
+        self.pixelFormatProvider = pixelFormatProvider
+        super.init()
+    }
 
     func setCallback(_ callback: @escaping RTCVideoDecoderCallback) {
         self.callback = callback
@@ -198,6 +285,7 @@ final nonisolated class CloudVideoDecoderH265: NSObject, LKRTCVideoDecoder, @unc
         destroySession()
         videoFormat = nil
         parameterSetSignature = nil
+        pixelFormatFallback.reset(candidates: [nil])
         callback = nil
         return 0
     }
@@ -227,6 +315,7 @@ final nonisolated class CloudVideoDecoderH265: NSObject, LKRTCVideoDecoder, @unc
                 let formatChanged = videoFormat.map { !CMFormatDescriptionEqual($0, otherFormatDescription: format) } ?? true
                 if formatChanged {
                     videoFormat = format
+                    pixelFormatFallback.reset(candidates: pixelFormatProvider(format))
                     destroySession()
                 }
             }
@@ -235,21 +324,35 @@ final nonisolated class CloudVideoDecoderH265: NSObject, LKRTCVideoDecoder, @unc
             // No parameter sets seen yet (e.g. joined mid-stream) — request a keyframe.
             return -1
         }
+        let awaitingKeyframe = pixelFormatFallback.requiresKeyframe
+        if awaitingKeyframe {
+            let isKeyframe = encodedImage.frameType == .videoFrameKey
+                || H265AnnexBConverter.containsIRAP(nalus)
+            guard isKeyframe else { return -1 }
+        }
         if session == nil, !createSession(format: videoFormat) {
             return -1
         }
         guard let session, let sampleBuffer = Self.makeSampleBuffer(data: data, nalus: nalus, format: videoFormat) else {
             return -1
         }
+        if awaitingKeyframe {
+            pixelFormatFallback.consumePendingKeyframe()
+        }
 
         let rtpTimestamp = Int32(bitPattern: encodedImage.timeStamp)
-        let decodeFailed = Mutex(false)
+        let outputResult = Mutex<(decoded: Bool, errorStatus: OSStatus?)>((false, nil))
         let handler: VTDecompressionOutputHandler = { [weak self] status, _, imageBuffer, _, _ in
             guard status == noErr, let imageBuffer else {
                 h265Log.error("decode output failed: \(status)")
-                decodeFailed.withLock { $0 = true }
+                outputResult.withLock { result in
+                    if result.errorStatus == nil {
+                        result.errorStatus = status
+                    }
+                }
                 return
             }
+            outputResult.withLock { $0.decoded = true }
             let frame = LKRTCVideoFrame(
                 buffer: LKRTCCVPixelBuffer(pixelBuffer: imageBuffer),
                 rotation: ._0,
@@ -265,11 +368,28 @@ final nonisolated class CloudVideoDecoderH265: NSObject, LKRTCVideoDecoder, @unc
             // Session dies when the app is backgrounded — recreate and retry once.
             destroySession()
             guard createSession(format: videoFormat), let retrySession = self.session else { return -1 }
+            outputResult.withLock { $0 = (false, nil) }
             status = VTDecompressionSessionDecodeFrame(retrySession, sampleBuffer: sampleBuffer, flags: [], infoFlagsOut: nil, outputHandler: handler)
         }
-        if status != noErr || decodeFailed.withLock({ $0 }) {
-            h265Log.error("decode failed: \(status)")
+        let result = outputResult.withLock { $0 }
+        if status != noErr || result.errorStatus != nil {
+            if pixelFormatFallback.advanceOnFormatRejection(
+                decodeStatus: status,
+                outputStatus: result.errorStatus
+            ) {
+                let nextLabel = pixelFormatFallback.currentCandidate.map(Self.fourCC) ?? "auto"
+                let rejectedStatus = result.errorStatus ?? status
+                h265Log.warning(
+                    "pixel format rejected (\(rejectedStatus)); switching to \(nextLabel, privacy: .public) on next keyframe"
+                )
+                destroySession()
+            } else {
+                h265Log.error("decode failed: \(status)")
+            }
             return -1
+        }
+        if result.decoded {
+            pixelFormatFallback.markFirstFrameDecoded()
         }
         return 0
     }
@@ -277,26 +397,48 @@ final nonisolated class CloudVideoDecoderH265: NSObject, LKRTCVideoDecoder, @unc
     // MARK: - VideoToolbox session
 
     private func createSession(format: CMVideoFormatDescription) -> Bool {
-        // No kCVPixelBufferPixelFormatTypeKey: VideoToolbox picks the native output format
-        // (420f for Main, x420 for Main10) and propagates VUI colorimetry attachments.
-        let attributes: [CFString: Any] = [
-            kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
-            kCVPixelBufferMetalCompatibilityKey: true,
-        ]
+        // Explicit uncompressed pixel formats for 4:4:4 streams avoid Apple Silicon
+        // lossless-compressed IOSurface formats (e.g. '&xv4' for 10-bit 4:4:4 on A15/M2)
+        // that can render black in AVSampleBufferDisplayLayer, while keeping VideoToolbox's
+        // automatic (compressed) output for 4:2:0 streams where native '&xv0' renders cleanly.
+        let candidates = pixelFormatFallback.candidates
+        let startIndex = pixelFormatFallback.currentIndex
         var newSession: VTDecompressionSession?
-        let status = VTDecompressionSessionCreate(
-            allocator: kCFAllocatorDefault,
-            formatDescription: format,
-            decoderSpecification: nil,
-            imageBufferAttributes: attributes as CFDictionary,
-            outputCallback: nil,
-            decompressionSessionOut: &newSession
-        )
-        guard status == noErr, let newSession else {
-            h265Log.error("VTDecompressionSessionCreate failed: \(status)")
+        var chosenIndex = startIndex
+        var lastStatus: OSStatus = noErr
+
+        for index in startIndex ..< candidates.count {
+            let pixelFormat = candidates[index]
+            var attributes: [CFString: Any] = [
+                kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+                kCVPixelBufferMetalCompatibilityKey: true,
+            ]
+            if let pixelFormat {
+                attributes[kCVPixelBufferPixelFormatTypeKey] = pixelFormat
+            }
+            let status = VTDecompressionSessionCreate(
+                allocator: kCFAllocatorDefault,
+                formatDescription: format,
+                decoderSpecification: nil,
+                imageBufferAttributes: attributes as CFDictionary,
+                outputCallback: nil,
+                decompressionSessionOut: &newSession
+            )
+            lastStatus = status
+            if status == noErr, newSession != nil {
+                chosenIndex = index
+                break
+            }
+            newSession = nil
+        }
+        guard let newSession else {
+            h265Log.error("VTDecompressionSessionCreate failed: \(lastStatus)")
             return false
         }
+        pixelFormatFallback.select(index: chosenIndex)
         VTSessionSetProperty(newSession, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+        let formatLabel = pixelFormatFallback.currentCandidate.map(Self.fourCC) ?? "auto"
+        h265Log.info("VTDecompressionSession created (requestedPixelFormat=\(formatLabel, privacy: .public))")
         session = newSession
         return true
     }
@@ -307,6 +449,73 @@ final nonisolated class CloudVideoDecoderH265: NSObject, LKRTCVideoDecoder, @unc
             VTDecompressionSessionInvalidate(session)
         }
         session = nil
+    }
+
+    static func preferredPixelFormats(for format: CMVideoFormatDescription) -> [OSType?] {
+        guard let atoms = CMFormatDescriptionGetExtension(
+            format,
+            extensionKey: kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms
+        ) as? [String: Any],
+            let hvcc = atoms["hvcC"] as? Data,
+            hvcc.count >= 19
+        else {
+            return [nil]
+        }
+
+        // ISO/IEC 14496-15 HEVCDecoderConfigurationRecord:
+        // byte 16 low 2 bits = chroma_format_idc (3 == 4:4:4),
+        // byte 17 low 3 bits = bit_depth_luma_minus8 (2 == 10-bit).
+        let chromaFormatIdc = hvcc[hvcc.startIndex + 16] & 0x03
+        guard chromaFormatIdc == 3 else {
+            // Keep VideoToolbox automatic selection for 4:2:0 so Apple Silicon can retain
+            // smaller native lossless-compressed surfaces (e.g. '&xv0').
+            return [nil]
+        }
+
+        let bitDepthLumaMinus8 = hvcc[hvcc.startIndex + 17] & 0x07
+        let isTenBit = bitDepthLumaMinus8 >= 2
+        let fullRange = (CMFormatDescriptionGetExtension(
+            format,
+            extensionKey: kCMFormatDescriptionExtension_FullRangeVideo
+        ) as? Bool) ?? false
+
+        switch (isTenBit, fullRange) {
+        case (true, true):
+            return [
+                kCVPixelFormatType_444YpCbCr10BiPlanarFullRange,
+                kCVPixelFormatType_420YpCbCr10BiPlanarFullRange,
+                nil,
+            ]
+        case (true, false):
+            return [
+                kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange,
+                kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+                nil,
+            ]
+        case (false, true):
+            return [
+                kCVPixelFormatType_444YpCbCr8BiPlanarFullRange,
+                kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                nil,
+            ]
+        case (false, false):
+            return [
+                kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange,
+                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                nil,
+            ]
+        }
+    }
+
+    private static func fourCC(_ value: OSType) -> String {
+        let scalars = [
+            UnicodeScalar((value >> 24) & 0xFF),
+            UnicodeScalar((value >> 16) & 0xFF),
+            UnicodeScalar((value >> 8) & 0xFF),
+            UnicodeScalar(value & 0xFF),
+        ]
+        let text = scalars.compactMap { $0 }.map(Character.init)
+        return text.count == 4 ? String(text) : "\(value)"
     }
 
     // MARK: - VideoToolbox buffers
