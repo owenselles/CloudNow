@@ -210,6 +210,8 @@ enum L10nRU {
         "controller": "Контроллер",
         "deadzone": "Мёртвая зона",
         "deadzone_description": "Увеличьте, если контроллер дрейфует в покое. По умолчанию: 15%.",
+        "steam_controller": "Steam Controller",
+        "steam_controller_description": "Подключает Steam Controller (модель 2026 года) по Bluetooth. В первый раз Apple TV запросит доступ к Bluetooth.",
         "controller_rumble": "Вибрация контроллера",
         "controller_rumble_description": "Включает вибрацию поддерживаемых контроллеров во время трансляции. Применяется со следующего сеанса.",
         "controller_rumble_intensity": "Сила вибрации",

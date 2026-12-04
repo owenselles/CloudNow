@@ -210,6 +210,8 @@ enum L10nNL {
         "controller": "Controller",
         "deadzone": "Dode zone",
         "deadzone_description": "Verhoog dit als je controller in rust wegdrijft. Standaard: 15%.",
+        "steam_controller": "Steam Controller",
+        "steam_controller_description": "Verbindt een Steam Controller (model 2026) via Bluetooth. Apple TV vraagt de eerste keer om toegang tot Bluetooth.",
         "controller_rumble": "Controllertrilling",
         "controller_rumble_description": "Laat ondersteunde controllers trillen tijdens het streamen. Geldt vanaf de volgende sessie.",
         "controller_rumble_intensity": "Trillingssterkte",

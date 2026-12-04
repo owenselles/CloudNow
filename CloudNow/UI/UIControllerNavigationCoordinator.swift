@@ -96,26 +96,30 @@ final class UIControllerNavigationCoordinator {
 
     private func registerForControllerNotifications() {
         let center = NotificationCenter.default
-        observers.append(
-            center.addObserver(forName: .GCControllerDidConnect, object: nil, queue: .main) { [weak self] notification in
-                guard let controller = notification.object as? GCController else { return }
-                MainActor.assumeIsolated {
-                    self?.installHandlers(on: controller)
+        for name in GameControllerDirectory.didConnectNotifications {
+            observers.append(
+                center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
+                    guard let controller = notification.object as? GCController else { return }
+                    MainActor.assumeIsolated {
+                        self?.installHandlers(on: controller)
+                    }
                 }
-            }
-        )
-        observers.append(
-            center.addObserver(forName: .GCControllerDidDisconnect, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.refreshControllerHandlers()
+            )
+        }
+        for name in GameControllerDirectory.didDisconnectNotifications {
+            observers.append(
+                center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.refreshControllerHandlers()
+                    }
                 }
-            }
-        )
+            )
+        }
     }
 
     private func refreshControllerHandlers() {
         guard ownsGlobalControllerHandlers else { return }
-        GCController.controllers().forEach(installHandlers)
+        GameControllerDirectory.controllers().forEach(installHandlers)
     }
 
     private func installHandlers(on controller: GCController) {
@@ -181,7 +185,7 @@ final class UIControllerNavigationCoordinator {
     }
 
     private func clearOwnedHandlers() {
-        for controller in GCController.controllers() {
+        for controller in GameControllerDirectory.controllers() {
             guard let gamepad = controller.extendedGamepad else { continue }
             clearOwnedHandlers(on: gamepad)
         }

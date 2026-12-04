@@ -56,7 +56,7 @@ stream negotiation, input protocol, and session lifecycle.
 | Catalog | Card, artwork, Favorites, and filter presentation primitives | Public catalog, connected cloud library, metadata enrichment, and GFN filters | Offering and access discovery, playable Library projection, full Browse projection, and route-correlated filters |
 | Session safety | One server-session lease and one local-peer lease for the process | CloudMatch allocation and `SessionOrchestrator` | Xbox allocation and Leave, Continue, and End behavior |
 | RTC and media | One process-level RTC factory, audio device, passive video surface, decoded-format inspection, and microphone route coordination | Server offer, SDP answer policy, GFN codecs, and NVST behavior | Local offer, REST signaling, service codec overrides, and Xbox channel readiness |
-| Input | Device observation, responder surfaces, and controller haptics output | GFN controller, keyboard, mouse, remote pointer, keyboard-event text replay, and haptics protocols | Xbox controller, keyboard, mouse, feedback, and rumble protocols |
+| Input | Device observation, the controller directory and bridged Steam Controllers, responder surfaces, and controller haptics output | GFN controller, keyboard, mouse, remote pointer, keyboard-event text replay, and haptics protocols | Xbox controller, keyboard, mouse, feedback, and rumble protocols |
 | Diagnostics | Requested and delivered media snapshots, bounded histories, redaction, network test UI, and HUD presentation | GFN negotiation and server statistics | Xbox resolution ceiling and delivered RTC statistics |
 
 Provider adapters map provider-owned state into narrow shared capability values.
@@ -71,7 +71,7 @@ The repository is the source of truth for the exact file inventory.
 | Path | Responsibility |
 |---|---|
 | `CloudNow/` | Composition root, persistence, data reset, cache maintenance, and memory lifecycle coordination |
-| `CloudNow/Services/` | Provider identity, capability contracts, provider switching, global session leases, and input-device observation |
+| `CloudNow/Services/` | Provider identity, capability contracts, provider switching, global session leases, input-device observation, and the controller directory, including the Steam Controller Bluetooth bridge |
 | `CloudNow/Auth/` | GeForce NOW account flow and provider-namespaced secure credential storage |
 | `CloudNow/GFN/` | Adapter from established GeForce NOW behavior to shared capabilities |
 | `CloudNow/Session/` | GeForce NOW catalog, cloud library, server discovery, CloudMatch, and session ownership |

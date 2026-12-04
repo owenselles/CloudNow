@@ -181,6 +181,8 @@ enum L10nJA {
         "controller": "コントローラ",
         "deadzone": "デッドゾーン",
         "deadzone_description": "コントローラが静止時にずれる場合に増やしてください。既定値: 15%。",
+        "steam_controller": "Steam コントローラー",
+        "steam_controller_description": "Steam コントローラー（2026年モデル）をBluetoothで接続します。初回はApple TVがBluetoothへのアクセスを求めます。",
         "controller_rumble": "コントローラーの振動",
         "controller_rumble_description": "ストリーミング中に対応コントローラーを振動させます。次回のセッションから適用されます。",
         "controller_rumble_intensity": "振動の強さ",

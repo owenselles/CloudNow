@@ -184,6 +184,8 @@ enum L10nID {
         "controller": "Kontroler",
         "deadzone": "Deadzone",
         "deadzone_description": "Tingkatkan jika kontroler Anda bergeser saat diam. Default: 15%.",
+        "steam_controller": "Steam Controller",
+        "steam_controller_description": "Hubungkan Steam Controller (model 2026) melalui Bluetooth. Apple TV akan meminta akses Bluetooth saat pertama kali.",
         "controller_rumble": "Getaran Kontroler",
         "controller_rumble_description": "Getarkan kontroler yang didukung selama streaming. Berlaku pada sesi berikutnya.",
         "controller_rumble_intensity": "Kekuatan Getaran",

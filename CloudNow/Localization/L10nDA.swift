@@ -180,6 +180,8 @@ enum L10nDA {
         "controller": "Controller",
         "deadzone": "Dødzonen",
         "deadzone_description": "Øg, hvis din controller driver i hvile. Standard: 15%.",
+        "steam_controller": "Steam Controller",
+        "steam_controller_description": "Forbind en Steam Controller (2026-model) via Bluetooth. Apple TV beder om adgang til Bluetooth første gang.",
         "controller_rumble": "Controllervibration",
         "controller_rumble_description": "Få understøttede controllere til at vibrere under streaming. Gælder fra næste session.",
         "controller_rumble_intensity": "Vibrationsstyrke",

@@ -60,6 +60,7 @@ preferences, so a newly changed default does not overwrite a previous choice.
 | Rumble intensity | 1.00x | 100% |
 | Controller deadzone | 15% | 15% |
 | Controller type | Automatic | Not exposed |
+| Steam Controller | Off (shared device setting) | Off (shared device setting) |
 | Statistics display | Off | Off |
 
 ## Capability summary
@@ -201,6 +202,7 @@ can become unavailable, add latency, or have different queue conditions.
 | Controller Rumble | On | Always shown for supported controllers. | Enables GFN haptic output for the next session. |
 | Rumble Intensity | 1.00x | Shown only while rumble is on. Range 0.00x to 2.00x in 0.05x steps. | Scales haptic power. Values above 1.00x increase motor load. |
 | Deadzone | 15% | Always shown. Range 0% to 30% in 1% steps. | Increases the radial analog-stick deadzone to reduce drift. |
+| Steam Controller | Off | Always shown. One device setting shared by GFN and Xbox Settings. The first time it is turned on, tvOS asks for Bluetooth access. | Connects 2026 Steam Controllers over Bluetooth and presents them to the stream as standard controllers. See [Using CloudNow](UsingCloudNow.md#steam-controller). |
 | Overlay Button | Start | Start or Options/Back | Long-pressing the selected button opens the CloudNow stream overlay. |
 | Controller Type | Automatic | Automatic, Xbox, or PlayStation. Applies to DualSense and DualShock controllers. | Chooses the controller type the game sees at the next session. Automatic presents a PlayStation controller when the game's catalog entry lists gamepad support and the session offers DS4 input. Xbox always sends Xbox input. PlayStation also needs the session to offer DS4 input and protocol version 3; otherwise the session falls back to Xbox input while the setting still shows PlayStation. |
 | Text Input Buttons | Options/View (⊟) + Y | A captured combination of one to four supported buttons. A single button that conflicts with the app or enabled Steam overlay control is rejected. | Opens local Apple TV text entry during a GFN stream. See [Using CloudNow](UsingCloudNow.md#controller-text-entry-during-gfn-streams). |
@@ -259,6 +261,7 @@ adapt below them.
 | Controller Rumble | On | Always shown while Xbox Settings is available. | Enables Xbox haptic output for the next session. |
 | Rumble Intensity | 100% | Shown only while rumble is on. Range 0% to 100% in 5% steps. | Scales Xbox haptic output. |
 | Deadzone | 15% | Range 0% to 30% in 1% steps. | Adjusts the controller deadzone for the next session. |
+| Steam Controller | Off | Always shown. One device setting shared by GFN and Xbox Settings. The first time it is turned on, tvOS asks for Bluetooth access. | Connects 2026 Steam Controllers over Bluetooth and presents them to the stream as standard controllers. See [Using CloudNow](UsingCloudNow.md#steam-controller). |
 | Use Microphone | Off | Shown when the Xbox capability reports voice-chat support. The first explicit enable attempt requests undetermined tvOS permission; denied access shows the Apple TV privacy path and **Open Settings**. | Requests microphone attachment for the next session. Runtime route and track handling are unchanged. |
 | Test Network | Action, no saved value | Shown when the Xbox capability provides a network-test target. The current production capability does. | Tests the provider-owned target; Xbox still selects the session region. |
 | Text to Speech | Off | Always shown in the current Xbox Settings screen. | Sends the Xbox accessibility preference at session creation. |

@@ -34,14 +34,15 @@ final class CloudInputDeviceMonitor {
             refresh()
             return
         }
-        let names: [Notification.Name] = [
-            .GCControllerDidConnect,
-            .GCControllerDidDisconnect,
+        let inputDeviceNames: [Notification.Name] = [
             .GCKeyboardDidConnect,
             .GCKeyboardDidDisconnect,
             .GCMouseDidConnect,
             .GCMouseDidDisconnect,
         ]
+        let names = GameControllerDirectory.didConnectNotifications
+            + GameControllerDirectory.didDisconnectNotifications
+            + inputDeviceNames
         observations = names.map { name in
             notificationCenter.addObserver(
                 forName: name,
@@ -72,7 +73,7 @@ final class CloudInputDeviceMonitor {
 
     private static func systemSnapshot() -> Set<CloudInputDeviceKind> {
         var devices: Set<CloudInputDeviceKind> = []
-        if GCController.controllers().contains(where: {
+        if GameControllerDirectory.controllers().contains(where: {
             $0.extendedGamepad != nil
         }) {
             devices.insert(.controller)

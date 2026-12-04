@@ -210,6 +210,8 @@ enum L10nPL {
         "controller": "Kontroler",
         "deadzone": "Martwa strefa",
         "deadzone_description": "Zwiększ, jeśli kontroler dryfuje w spoczynku. Domyślnie: 15%.",
+        "steam_controller": "Steam Controller",
+        "steam_controller_description": "Łączy Steam Controller (model z 2026 r.) przez Bluetooth. Za pierwszym razem Apple TV poprosi o dostęp do Bluetooth.",
         "controller_rumble": "Wibracje kontrolera",
         "controller_rumble_description": "Włącza wibracje obsługiwanych kontrolerów podczas transmisji. Zmiana obowiązuje od następnej sesji.",
         "controller_rumble_intensity": "Siła wibracji",

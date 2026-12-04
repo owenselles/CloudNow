@@ -65,6 +65,8 @@ signing, dependency resolution, and local checks.
 - Navigate a native tvOS interface with focus-engine support, controller tab
   cycling, localized text, Favorites, Continue Playing, pause controls, and
   Compact or Standard statistics HUD modes.
+- Connect a 2026 Steam Controller over Bluetooth from either provider's
+  controller settings. Support is off until you turn it on.
 - Load cached catalog rows immediately while bounded artwork and metadata caches
   refresh in the background.
 - Keep credentials in provider-separated Keychain records. Cache clearing,
