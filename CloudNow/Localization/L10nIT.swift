@@ -181,6 +181,8 @@ enum L10nIT {
         "controller": "Controller",
         "deadzone": "Zona morta",
         "deadzone_description": "Aumenta se il controller deriva a riposo. Predefinito: 15%.",
+        "steam_controller": "Steam Controller",
+        "steam_controller_description": "Collega uno Steam Controller (modello 2026) tramite Bluetooth. Apple TV chiede l'accesso al Bluetooth la prima volta.",
         "controller_rumble": "Vibrazione del controller",
         "controller_rumble_description": "Fa vibrare i controller supportati durante le sessioni di gioco. Si applica dalla sessione successiva.",
         "controller_rumble_intensity": "Intensità vibrazione",

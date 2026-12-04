@@ -180,6 +180,8 @@ enum L10nCA {
         "controller": "Comandament",
         "deadzone": "Zona morta",
         "deadzone_description": "Augmenta-ho si el comandament deriva en repòs. Per defecte: 15%.",
+        "steam_controller": "Steam Controller",
+        "steam_controller_description": "Connecta un Steam Controller (model del 2026) per Bluetooth. L'Apple TV demana accés al Bluetooth la primera vegada.",
         "controller_rumble": "Vibració del comandament",
         "controller_rumble_description": "Fes vibrar els comandaments compatibles durant les sessions de joc. S'aplica a la sessió següent.",
         "controller_rumble_intensity": "Intensitat de la vibració",

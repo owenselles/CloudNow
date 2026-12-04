@@ -180,6 +180,8 @@ enum L10nHI {
         "controller": "कंट्रोलर",
         "deadzone": "डेडज़ोन",
         "deadzone_description": "यदि कंट्रोलर आराम की स्थिति में drift करता है तो बढ़ाएं। डिफ़ॉल्ट: 15%.",
+        "steam_controller": "Steam Controller",
+        "steam_controller_description": "Bluetooth के ज़रिए Steam Controller (2026 मॉडल) कनेक्ट करें। पहली बार Apple TV Bluetooth की अनुमति मांगेगा।",
         "controller_rumble": "कंट्रोलर कंपन",
         "controller_rumble_description": "स्ट्रीम के दौरान समर्थित कंट्रोलर में कंपन चालू करें। यह अगले सेशन से लागू होगा।",
         "controller_rumble_intensity": "कंपन की शक्ति",

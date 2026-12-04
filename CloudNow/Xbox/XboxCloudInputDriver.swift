@@ -3180,7 +3180,7 @@ final class XboxCloudInputDriver {
             generation: generation,
             sink: sink,
             correlationVector: signalingContext.correlationVector,
-            controllers: GCController.controllers(),
+            controllers: GameControllerDirectory.controllers(),
             keyboard: GCKeyboard.coalesced,
             mice: GCMouse.mice(),
             overlayToggleRequested: { [weak self] callbackGeneration in
@@ -3333,9 +3333,9 @@ final class XboxCloudInputDriver {
     }
 
     private func installControllerObservers(generation: UInt64) {
-        observerTokens = [
+        let controllerConnectTokens = GameControllerDirectory.didConnectNotifications.map { name in
             notificationCenter.addObserver(
-                forName: .GCControllerDidConnect,
+                forName: name,
                 object: nil,
                 queue: .main
             ) { [weak self] notification in
@@ -3353,9 +3353,11 @@ final class XboxCloudInputDriver {
                         generation: generation
                     )
                 }
-            },
+            }
+        }
+        let controllerDisconnectTokens = GameControllerDirectory.didDisconnectNotifications.map { name in
             notificationCenter.addObserver(
-                forName: .GCControllerDidDisconnect,
+                forName: name,
                 object: nil,
                 queue: .main
             ) { [weak self] notification in
@@ -3373,7 +3375,9 @@ final class XboxCloudInputDriver {
                         generation: generation
                     )
                 }
-            },
+            }
+        }
+        observerTokens = controllerConnectTokens + controllerDisconnectTokens + [
             notificationCenter.addObserver(
                 forName: .GCKeyboardDidConnect,
                 object: nil,

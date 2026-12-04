@@ -210,6 +210,8 @@ enum L10nUK {
         "controller": "Контролер",
         "deadzone": "Мертва зона",
         "deadzone_description": "Збільште, якщо контролер дрейфує в спокої. За замовчуванням: 15%.",
+        "steam_controller": "Steam Controller",
+        "steam_controller_description": "Підключає Steam Controller (модель 2026 року) через Bluetooth. Першого разу Apple TV попросить доступ до Bluetooth.",
         "controller_rumble": "Вібрація контролера",
         "controller_rumble_description": "Вмикає вібрацію підтримуваних контролерів під час трансляції. Застосовується з наступного сеансу.",
         "controller_rumble_intensity": "Сила вібрації",

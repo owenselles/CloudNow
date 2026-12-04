@@ -210,6 +210,8 @@ enum L10nRO {
         "controller": "Controler",
         "deadzone": "Zonă moartă",
         "deadzone_description": "Măriți dacă controlerul derivă în repaus. Implicit: 15%.",
+        "steam_controller": "Steam Controller",
+        "steam_controller_description": "Conectează un Steam Controller (model 2026) prin Bluetooth. Apple TV solicită acces la Bluetooth prima dată.",
         "controller_rumble": "Vibrația controlerului",
         "controller_rumble_description": "Activează vibrația controlerelor compatibile în timpul redării. Se aplică din sesiunea următoare.",
         "controller_rumble_intensity": "Intensitatea vibrației",

@@ -177,6 +177,8 @@ enum L10nDE {
         "controller": "Controller",
         "deadzone": "Totzone",
         "deadzone_description": "Erhöhen, wenn Ihr Controller im Leerlauf driftet. Standard: 15 %.",
+        "steam_controller": "Steam Controller",
+        "steam_controller_description": "Verbindet einen Steam Controller (Modell 2026) über Bluetooth. Apple TV fragt beim ersten Mal nach Bluetooth-Zugriff.",
         "controller_rumble": "Controller-Vibration",
         "controller_rumble_description": "Unterstützte Controller während des Streamings vibrieren lassen. Gilt ab der nächsten Sitzung.",
         "controller_rumble_intensity": "Vibrationsstärke",

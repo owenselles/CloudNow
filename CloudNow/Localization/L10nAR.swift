@@ -180,6 +180,8 @@ enum L10nAR {
         "controller": "وحدة التحكم",
         "deadzone": "منطقة الخمول",
         "deadzone_description": "زدها إذا كانت وحدة التحكم تنجرف عند السكون. الافتراضي: 15%.",
+        "steam_controller": "Steam Controller",
+        "steam_controller_description": "يتيح توصيل Steam Controller (طراز 2026) عبر Bluetooth. سيطلب Apple TV الإذن باستخدام Bluetooth في المرة الأولى.",
         "controller_rumble": "اهتزاز وحدة التحكم",
         "controller_rumble_description": "اهتزاز وحدات التحكم المدعومة أثناء البث. يُطبّق في الجلسة التالية.",
         "controller_rumble_intensity": "قوة الاهتزاز",

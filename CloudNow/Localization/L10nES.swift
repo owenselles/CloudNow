@@ -177,6 +177,8 @@ enum L10nES {
         "controller": "Mando",
         "deadzone": "Zona muerta",
         "deadzone_description": "Aumenta si tu mando deriva en reposo. Valor predeterminado: 15 %.",
+        "steam_controller": "Steam Controller",
+        "steam_controller_description": "Conecta un Steam Controller (modelo de 2026) por Bluetooth. El Apple TV pide acceso a Bluetooth la primera vez.",
         "controller_rumble": "Vibración del mando",
         "controller_rumble_description": "Hace vibrar los mandos compatibles durante las sesiones de juego. Se aplica a la siguiente sesión.",
         "controller_rumble_intensity": "Intensidad de vibración",

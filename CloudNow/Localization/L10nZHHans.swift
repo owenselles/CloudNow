@@ -207,6 +207,8 @@ enum L10nZHHans {
         "controller": "控制器",
         "deadzone": "死区",
         "deadzone_description": "如果控制器在静止时漂移，请增加。默认值：15%。",
+        "steam_controller": "Steam 控制器",
+        "steam_controller_description": "通过蓝牙连接 Steam 控制器（2026 款）。首次开启时，Apple TV 会请求蓝牙访问权限。",
         "controller_rumble": "控制器振动",
         "controller_rumble_description": "在串流期间使支持的控制器振动。下一次会话生效。",
         "controller_rumble_intensity": "振动强度",

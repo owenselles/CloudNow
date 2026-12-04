@@ -180,6 +180,8 @@ enum L10nFI {
         "controller": "Ohjain",
         "deadzone": "Kuollut alue",
         "deadzone_description": "Kasvata tätä, jos ohjain ajautuu levossa. Oletus: 15%.",
+        "steam_controller": "Steam Controller",
+        "steam_controller_description": "Yhdistää Steam Controller -ohjaimen (vuoden 2026 malli) Bluetoothilla. Apple TV pyytää Bluetooth-käyttöoikeutta ensimmäisellä kerralla.",
         "controller_rumble": "Ohjaimen värinä",
         "controller_rumble_description": "Värisytä tuettuja ohjaimia suoratoiston aikana. Asetus tulee voimaan seuraavassa istunnossa.",
         "controller_rumble_intensity": "Värinän voimakkuus",

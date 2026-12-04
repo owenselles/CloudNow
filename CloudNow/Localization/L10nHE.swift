@@ -180,6 +180,8 @@ enum L10nHE {
         "controller": "בקר",
         "deadzone": "אזור מת",
         "deadzone_description": "הגדל אם הבקר נסחף במנוחה. ברירת מחדל: 15%.",
+        "steam_controller": "Steam Controller",
+        "steam_controller_description": "חיבור Steam Controller (דגם 2026) דרך Bluetooth. Apple TV תבקש גישה ל-Bluetooth בפעם הראשונה.",
         "controller_rumble": "רטט בקר",
         "controller_rumble_description": "הפעל רטט בבקרים נתמכים במהלך הזרמה. יחול מהסשן הבא.",
         "controller_rumble_intensity": "עוצמת רטט",

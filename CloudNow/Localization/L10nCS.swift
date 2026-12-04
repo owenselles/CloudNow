@@ -180,6 +180,8 @@ enum L10nCS {
         "controller": "Ovladač",
         "deadzone": "Mrtvá zóna",
         "deadzone_description": "Zvyšte, pokud se ovladač v klidu posouvá. Výchozí: 15 %.",
+        "steam_controller": "Steam Controller",
+        "steam_controller_description": "Připojí Steam Controller (model 2026) přes Bluetooth. Apple TV si poprvé vyžádá přístup k Bluetooth.",
         "controller_rumble": "Vibrace ovladače",
         "controller_rumble_description": "Vibrovat podporovanými ovladači během streamování. Platí od příští relace.",
         "controller_rumble_intensity": "Síla vibrací",
