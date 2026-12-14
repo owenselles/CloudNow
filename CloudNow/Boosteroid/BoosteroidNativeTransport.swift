@@ -169,6 +169,8 @@ final class BoosteroidNativeTransport {
     }
 
     private var controls: AsyncStream<ControlBatch>.Continuation?
+    // gamepad.stop() emits a finite set of releases and a disconnect, even when controls is full.
+    private var shutdownMessages: [String] = []
     private var textCompletion: (@MainActor @Sendable (ControllerTextEntrySubmissionResult) -> Void)?
     var isSendingText: Bool {
         textCompletion != nil
@@ -215,15 +217,21 @@ final class BoosteroidNativeTransport {
         let (stream, continuation) = AsyncStream<ControlBatch>.makeStream(bufferingPolicy: .bufferingOldest(512))
         controls = continuation
         writer = Task {
-            do { for await batch in stream {
-                for message in batch.messages {
+            do {
+                for await batch in stream {
+                    for message in batch.messages {
+                        try Task.checkCancellation()
+                        try await socket.send(message)
+                    }
+                    if batch.confirmsText {
+                        finishText(.accepted)
+                    }
+                }
+                for message in shutdownMessages {
                     try Task.checkCancellation()
                     try await socket.send(message)
                 }
-                if batch.confirmsText {
-                    finishText(.accepted)
-                }
-            } } catch {
+            } catch {
                 controls?.finish()
                 controls = nil
                 finishText(.sendFailed)
@@ -243,7 +251,9 @@ final class BoosteroidNativeTransport {
     private func queue(_ message: [String: Any]) {
         guard let controls, let data = try? JSONSerialization.data(withJSONObject: message),
               let text = String(data: data, encoding: .utf8) else { return }
-        if case .dropped = controls.yield(ControlBatch(messages: [text], confirmsText: false)) {
+        if closed {
+            shutdownMessages.append(text)
+        } else if case .dropped = controls.yield(ControlBatch(messages: [text], confirmsText: false)) {
             failure()
         }
     }

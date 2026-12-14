@@ -313,6 +313,86 @@ extension BoosteroidIntegrationTests {
         #expect(await rest.requests().compactMap { $0.url?.lastPathComponent } == ["active-sessions", "enqueue", "dequeue"])
     }
 
+    @MainActor @Test func lateEnqueueAfterCancelTimeoutRequiresAccountConfirmation() async throws {
+        let (gate, resume) = AsyncStream<Void>.makeStream()
+        let delayedReply = Task { for await _ in gate {
+            break
+        } }
+        defer { resume.finish() }
+        let enqueuing = Mutex(false)
+        let rest = RecordingHTTPTransport { request, _ in
+            switch request.url?.lastPathComponent {
+            case "active-sessions": return .init(json: #"{"data":{"active_sessions":0}}"#)
+            case "enqueue":
+                enqueuing.withLock { $0 = true }
+                await delayedReply.value
+                return .init(statusCode: 204)
+            case "dequeue": return .init(statusCode: 204)
+            default: throw BoosteroidError.invalidResponse
+            }
+        }
+        let store = AppPersistenceStore(preferences: CredentialResetTestPreferences(), cacheDirectory: nil)
+        let coordinator = CloudSessionCoordinator()
+        let player = BoosteroidPlayer(allocation: .init(api: .init(transport: rest), tokens: tokens, accountID: "fixture", gameID: 9),
+                                      coordinator: coordinator, persistence: store, mode: .fullHD, cleanupTimeout: .milliseconds(300),
+                                      makeSocket: { _ in FixtureSocket([#"{"type":"queues","action":"state","value":{"appId":9,"position":1}}"#]) })
+        let surface = VideoSurfaceView()
+        defer { surface.prepareForDismantle() }
+        player.begin(surface: surface)
+        try await waitUntil { enqueuing.withLock { $0 } }
+        await player.end()
+        #expect(player.stage == .cleanupRequired)
+        resume.finish()
+        try await waitUntil { player.canCancelAccountQueue }
+        await player.endFromRecovery()
+        let lease = try #require(coordinator.serverSession)
+        #expect(await !coordinator.endServerSessionUsingProvider(lease, forProviderSwitch: true))
+        #expect(await store.hasPendingBoosteroidSession())
+        #expect(await rest.requests().allSatisfy { $0.url?.lastPathComponent != "dequeue" })
+        await player.endAccountQueue()
+        #expect(await rest.requests().filter { $0.url?.lastPathComponent == "dequeue" }.count == 1)
+        #expect(player.stage == .ended)
+    }
+
+    @MainActor @Test func fullControlBufferStillFlushesGamepadReleases() async throws {
+        let device = GCController.withExtendedGamepad()
+        let pad = try #require(device.extendedGamepad)
+        let (gate, resume) = AsyncStream<Void>.makeStream()
+        let blocked = Mutex(false)
+        let socket = FixtureSocket([]) { message in
+            if message.contains("screenSize"), !blocked.withLock({ $0 }) {
+                blocked.withLock { $0 = true }
+                for await _ in gate {
+                    break
+                }
+            }
+        }
+        var failed = false
+        let native = BoosteroidNativeTransport(socket: socket, mode: .fullHD, present: { _ in }, menu: {}, ready: {},
+                                               failure: { failed = true }, controllers: { [device] })
+        let running = Task { try? await native.run() }
+        defer { resume.finish(); native.stop(); running.cancel() }
+        socket.inject(#"{"type":"stream","action":"setstatus","value":{"codec":"h264","proto":5}}"#)
+        try await waitUntil { socket.messages.contains { $0["action"] as? String == "connected" } }
+        pad.buttonA.setValue(1)
+        pad.leftThumbstick.setValueForXAxis(0.75, yAxis: 0)
+        socket.inject(#"{"type":"controller","action":"connected","name":"1","id":7}"#)
+        try await waitUntil { socket.messages.contains { $0["axes"] as? Int == 0 && $0["value"] as? Int != 0 } }
+        native.requestSize(.fullHD)
+        try await waitUntil { blocked.withLock { $0 } }
+        for _ in 0 ..< 513 {
+            native.requestSize(.fullHD)
+        }
+        #expect(failed)
+        let stopped = native.stop()
+        resume.finish()
+        await stopped.value
+        let sent = socket.messages.filter { $0["id"] as? Int == 7 }
+        #expect(sent.contains { $0["button"] as? Int == 0 && $0["value"] as? Int == 0 })
+        #expect(sent.contains { $0["axes"] as? Int == 0 && $0["value"] as? Int == 0 })
+        #expect(sent.last?["action"] as? String == "disconnected")
+    }
+
     @MainActor @Test func stalledControlWriterIsCancelledDuringShutdown() async throws {
         let sending = Mutex(false), cancelled = Mutex(false)
         let socket = FixtureSocket([]) { _ in

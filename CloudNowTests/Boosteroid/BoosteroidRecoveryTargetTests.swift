@@ -27,7 +27,80 @@ extension BoosteroidIntegrationTests {
         #expect(await rest.requests().isEmpty)
     }
 
-    @MainActor @Test(arguments: ["ended", "stillLive", "replacement", "replyLost"])
+    @MainActor @Test(arguments: ["last-session", "details", "native"])
+    func cancellingRejoinKeepsTheRecordedSession(blockedAt: String) async throws {
+        let (gate, resume) = AsyncStream<Void>.makeStream()
+        let delayedReply = Task { for await _ in gate {
+            break
+        } }
+        let waiting = Mutex(false)
+        let rest = RecordingHTTPTransport { request, _ in
+            let path = request.url?.lastPathComponent
+            if path == blockedAt {
+                waiting.withLock { $0 = true }
+                await delayedReply.value
+            }
+            switch path {
+            case "last-session": return .init(json: #"{"data":{"sessionId":"owned","appId":9,"status":"LI"}}"#)
+            case "details": return .init(json: #"{"data":{"gw":"fixture.invalid","queryString":"session=owned"}}"#)
+            default: Issue.record("Unexpected mutation during Rejoin"); throw BoosteroidError.invalidResponse
+            }
+        }
+        let socket = FixtureSocket([])
+        let coordinator = CloudSessionCoordinator()
+        let store = AppPersistenceStore(preferences: CredentialResetTestPreferences(), cacheDirectory: nil)
+        let record = BoosteroidSessionRecord(appID: 9, sessionID: "owned", startSubmittedAt: Date(timeIntervalSince1970: 1000))
+        await store.saveBoosteroidSession(record, accountID: "fixture")
+        let player = BoosteroidPlayer(allocation: .init(api: .init(transport: rest), tokens: tokens, accountID: "fixture", gameID: 9, probeGateway: { _ in }),
+                                      coordinator: coordinator, persistence: store, mode: .fullHD, recoveryOnly: true, makeSocket: { _ in socket })
+        let surface = VideoSurfaceView()
+        defer { surface.prepareForDismantle(); resume.finish() }
+        player.begin(surface: surface)
+        try await waitUntil { player.canRejoin }
+        player.rejoin()
+        try await waitUntil { waiting.withLock { $0 } || !socket.messages.isEmpty }
+        #expect(player.stage == .rejoining)
+        player.cancelRejoin()
+        #expect(player.canRejoin)
+        resume.finish()
+        await delayedReply.value
+        #expect(await store.boosteroidSession(accountID: "fixture") == record)
+        #expect(coordinator.serverSession?.serverSessionID == "owned" && coordinator.localPeerLease == nil)
+        #expect(!socket.messages.contains { $0["action"] as? String == "terminating" })
+        #expect(player.stage == .cleanupRequired)
+    }
+
+    @MainActor @Test(arguments: [CloudGamingProvider.geForceNow, .xboxCloudGaming])
+    func leavingFailedSignInReleasesOnlyTheLocalRecoveryLease(provider: CloudGamingProvider) async throws {
+        let rest = RecordingHTTPTransport { request, _ in
+            if request.url?.lastPathComponent == "sync" {
+                return .init(json: #"{"data":{"access_token":"approved","refresh_token":"renew"}}"#)
+            }
+            #expect(request.url?.lastPathComponent == "user")
+            return .init(statusCode: 503)
+        }
+        let store = AppPersistenceStore(preferences: CredentialResetTestPreferences(), cacheDirectory: nil)
+        let coordinator = CloudSessionCoordinator()
+        await store.saveBoosteroidSession(.init(appID: 9, sessionID: "owned"), accountID: "fixture")
+        let player = BoosteroidPlayer(allocation: .init(api: .init(transport: rest), tokens: tokens, accountID: "fixture", gameID: 9),
+                                      coordinator: coordinator, persistence: store, mode: .fullHD, recoveryOnly: true)
+        let surface = VideoSurfaceView()
+        defer { surface.prepareForDismantle() }
+        player.begin(surface: surface)
+        try await waitUntil { player.canRejoin }
+        let model = BoosteroidAccountModel(api: .init(transport: rest), persistence: store)
+        model.beginLogin()
+        try await waitUntil { model.phase == .failed }
+        model.leaveLogin(sessions: coordinator)
+        #expect(coordinator.switchRequirement(to: provider) == .allowed)
+        let lease = try coordinator.reserveServerSession(provider: provider, serverSessionID: "another-game")
+        let peer = try coordinator.attachLocalPeer(for: provider)
+        #expect(await store.boosteroidSession(accountID: "fixture")?.sessionID == "owned")
+        coordinator.releaseLocalPeer(peer)
+        coordinator.endServerSession(lease)
+    }
+
+    @MainActor @Test(arguments: ["ended", "stillLive", "replacement", "replyLost", "switch"])
     func explicitEndAfterDisconnectFinishesOnlyTheRecordedLiveVM(scenario: String) async throws {
         let finishWrites = Mutex(0)
         let rest = RecordingHTTPTransport { request, _ in
@@ -52,15 +125,22 @@ extension BoosteroidIntegrationTests {
         }
         let persistence = AppPersistenceStore(preferences: CredentialResetTestPreferences(), cacheDirectory: nil)
         await persistence.saveBoosteroidSession(.init(appID: 9, sessionID: "owned"), accountID: "fixture")
+        let coordinator = CloudSessionCoordinator()
         let player = BoosteroidPlayer(allocation: .init(api: .init(transport: rest), tokens: tokens, accountID: "fixture", gameID: 9),
-                                      coordinator: CloudSessionCoordinator(), persistence: persistence, mode: .fullHD, recoveryOnly: true,
+                                      coordinator: coordinator, persistence: persistence, mode: .fullHD, recoveryOnly: true,
                                       makeSocket: { _ in Issue.record("Detached End should target the recorded VM through REST"); return FixtureSocket([]) })
         let surface = VideoSurfaceView()
         defer { surface.prepareForDismantle() }
         player.begin(surface: surface)
         try await waitUntil { player.canRejoin }
-        await player.endFromRecovery()
-        let ended = scenario == "ended" || scenario == "replyLost"
+        if scenario == "switch" {
+            let lease = try #require(coordinator.serverSession)
+            #expect(await coordinator.endServerSessionUsingProvider(lease, forProviderSwitch: true))
+            #expect(coordinator.switchRequirement(to: .geForceNow) == .allowed)
+        } else {
+            await player.endFromRecovery()
+        }
+        let ended = scenario == "ended" || scenario == "replyLost" || scenario == "switch"
         #expect(player.stage == (ended ? .ended : .cleanupRequired))
         #expect(await persistence.hasPendingBoosteroidSession() == !ended)
         #expect(finishWrites.withLock { $0 } == (scenario == "replacement" ? 0 : 1))

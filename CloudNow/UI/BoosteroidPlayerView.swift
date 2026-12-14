@@ -58,7 +58,7 @@ struct BoosteroidPlayerView: View {
             } else {
                 VStack(spacing: 32) {
                     Text(statusLabel).font(.title2)
-                    if player.stage == .connecting, let percent = player.startupProgress {
+                    if player.awaitingFirstFrame, let percent = player.startupProgress {
                         ProgressView(value: Double(percent), total: 100) {
                             Text(Double(percent) / 100, format: .percent)
                         }
@@ -91,7 +91,9 @@ struct BoosteroidPlayerView: View {
                                 Button(L10n.text("keep_playing"), role: .cancel) {}
                             }
                     }
-                    if !player.isRestoringRecovery, player.recoveryTarget == nil, player.stage != .ended, player.stage != .ending, player.stage != .failed {
+                    if player.stage == .rejoining {
+                        Button(L10n.text("cancel"), action: player.cancelRejoin)
+                    } else if !player.isRestoringRecovery, player.recoveryTarget == nil, player.stage != .ended, player.stage != .ending, player.stage != .failed {
                         Button(player.stage == .cleanupRequired ? L10n.text("end_session") : L10n.text("cancel")) {
                             Task {
                                 if player.stage == .cleanupRequired {
@@ -129,6 +131,8 @@ struct BoosteroidPlayerView: View {
                 player.dismissActivity(prompt)
             } else if player.stage == .playing {
                 player.toggleMenu()
+            } else if player.stage == .rejoining {
+                player.cancelRejoin()
             } else if player.recoveryTarget != nil {
                 player.cancelRecoveryTarget()
             } else if canReturnToLibrary {
@@ -161,7 +165,7 @@ struct BoosteroidPlayerView: View {
         switch player.stage {
         case .allocating: L10n.text("preparing_game")
         case let .queued(position): position.map { L10n.format("in_queue_position", $0) } ?? L10n.text("in_queue")
-        case .connecting: L10n.text("connecting_to_session")
+        case .connecting, .rejoining: L10n.text("connecting_to_session")
         case .failed: L10n.text("stream_failed")
         case .cleanupRequired: L10n.text("session_cleanup_pending")
         case .ending: L10n.text("checking_session_status")

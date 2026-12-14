@@ -78,10 +78,16 @@
                     guard request.value(forHTTPHeaderField: "Authorization") == "fixture-access" else { throw BoosteroidError.expired }
                     if !seededRecovery, ProcessInfo.processInfo.arguments.contains("--cloudnow-ui-boosteroid-recovery") {
                         seededRecovery = true
-                        await persistence.saveBoosteroidSession(.init(appID: 501, sessionID: nil, awaitingStart: true, startSubmittedAt: Date(timeIntervalSinceNow: -120)), accountID: "20609")
+                        let rejoining = ProcessInfo.processInfo.arguments.contains("--cloudnow-ui-boosteroid-slow-rejoin")
+                        await persistence.saveBoosteroidSession(.init(appID: 501, sessionID: rejoining ? "owned" : nil, awaitingStart: !rejoining, startSubmittedAt: Date(timeIntervalSinceNow: -120)), accountID: "20609")
                     }
                     json = #"{"data":{"id":20609,"name":"Boosteroid Fixture Player"}}"#
                 case "/api/v1/streaming/user/last-session":
+                    if ProcessInfo.processInfo.arguments.contains("--cloudnow-ui-boosteroid-slow-rejoin") {
+                        try await Task.sleep(for: .seconds(15))
+                        json = #"{"data":{"appId":501,"sessionId":"owned","status":"LI"}}"#
+                        break
+                    }
                     if ProcessInfo.processInfo.arguments.contains("--cloudnow-ui-boosteroid-discovered-game") {
                         json = #"{"data":{"appId":501,"sessionId":"other-device","status":"LI"}}"#
                         break
