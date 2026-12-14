@@ -208,6 +208,11 @@ final class BoosteroidAccountModel: CloudGamingProviderModeLifecycle {
         return true
     }
 
+    func leaveLogin(sessions: CloudSessionCoordinator) {
+        cancel()
+        sessions.recoveryOwner(for: .boosteroid, as: BoosteroidPlayer.self)?.releaseIdleRecovery()
+    }
+
     func cancel() {
         operation?.cancel()
         operation = nil

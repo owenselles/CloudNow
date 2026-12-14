@@ -107,7 +107,7 @@ struct CloudProviderSwitchConfirmationModifier: ViewModifier {
                 Task { @MainActor in
                     guard let lease = prompt.lease,
                           await sessionCoordinator.endServerSessionUsingProvider(
-                              lease
+                              lease, forProviderSwitch: true
                           )
                     else {
                         failureMessage = L10n.text(

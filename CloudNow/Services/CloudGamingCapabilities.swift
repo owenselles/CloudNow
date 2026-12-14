@@ -275,16 +275,19 @@ nonisolated struct CloudLocalPeerLease: Equatable, Identifiable, Sendable {
 nonisolated struct CloudServerSessionActions: Sendable {
     let recoveryOwner: (any Sendable & AnyObject)?
     let leave: (@MainActor @Sendable () async -> Date?)?
+    let endForSwitch: (@MainActor @Sendable () async -> Bool)?
     /// Returns true only when the provider confirms the server session is gone.
     let end: @MainActor @Sendable () async -> Bool
 
     init(
         recoveryOwner: (any Sendable & AnyObject)? = nil,
         leave: (@MainActor @Sendable () async -> Date?)? = nil,
+        endForSwitch: (@MainActor @Sendable () async -> Bool)? = nil,
         end: @escaping @MainActor @Sendable () async -> Bool
     ) {
         self.recoveryOwner = recoveryOwner
         self.leave = leave
+        self.endForSwitch = endForSwitch
         self.end = end
     }
 }
@@ -560,8 +563,8 @@ final class CloudSessionCoordinator {
     /// This prevents a provider switch from merely forgetting a parked server
     /// session while it is still consuming service capacity.
     @discardableResult
-    func endServerSessionUsingProvider(_ lease: CloudServerSessionLease) async -> Bool {
-        guard let operation = beginEndOperation(for: lease) else { return false }
+    func endServerSessionUsingProvider(_ lease: CloudServerSessionLease, forProviderSwitch: Bool = false) async -> Bool {
+        guard let operation = beginEndOperation(for: lease, forProviderSwitch: forProviderSwitch) else { return false }
         return await finishEndOperation(operation, lease: lease)
     }
 
@@ -661,13 +664,15 @@ final class CloudSessionCoordinator {
     }
 
     private func beginEndOperation(
-        for lease: CloudServerSessionLease
+        for lease: CloudServerSessionLease,
+        forProviderSwitch: Bool = false
     ) -> EndOperation? {
         guard serverSession?.id == lease.id else { return nil }
         if let current = endOperation, current.leaseID == lease.id {
             return current
         }
-        guard let end = serverSessionActions?.end else { return nil }
+        guard let actions = serverSessionActions else { return nil }
+        let end = forProviderSwitch ? (actions.endForSwitch ?? actions.end) : actions.end
         // Once deletion starts, an approximate parked expiry must not release
         // the lease if the provider later fails to confirm server teardown.
         expiryQuarantineLeaseID = lease.id

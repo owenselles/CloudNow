@@ -8,7 +8,7 @@ import Observation
 @Observable
 final class BoosteroidPlayer: Identifiable {
     enum Stage: Equatable {
-        case allocating, queued(Int?), connecting, playing, ending, cleanupRequired, failed, ended
+        case allocating, queued(Int?), connecting, rejoining, playing, ending, cleanupRequired, failed, ended
     }
 
     enum RecoveryAction { case rejoin, end }
@@ -17,7 +17,7 @@ final class BoosteroidPlayer: Identifiable {
         let action: RecoveryAction
     }
 
-    private enum EndIntent { case check, discover, endTarget(String), cancelAccountQueue }
+    private enum EndIntent { case check, discover, endAndSwitch, endTarget(String), cancelAccountQueue }
     private enum Ownership { case local, queue, restoredQueue, starting, allocated(BoosteroidAllocation.Start) }
     let id = UUID()
     let mode: BoosteroidMode
@@ -149,6 +149,7 @@ final class BoosteroidPlayer: Identifiable {
     private var peer: CloudLocalPeerLease?
     private var ownership = Ownership.local
     private var nextEndIntent: (id: UUID, intent: EndIntent)?
+    private var rejoinID: UUID?
     private var connectionID = UUID()
     private let makeFlow: @Sendable (String, UInt16) throws -> any BoosteroidMediaFlow
     private let makeSocket: @Sendable (URL) -> any BoosteroidControlSocket
@@ -223,9 +224,12 @@ final class BoosteroidPlayer: Identifiable {
         started = true
         let sink = surface.nativeFrameSink()
         do {
-            lease = try coordinator.reserveServerSession(provider: .boosteroid, serverSessionID: id.uuidString, actions: .init(recoveryOwner: self) { [self] in
-                await reconcile()
-            })
+            let actions = CloudServerSessionActions(
+                recoveryOwner: self,
+                endForSwitch: { [self] in await reconcile(forProviderSwitch: true) },
+                end: { [self] in await reconcile() }
+            )
+            lease = try coordinator.reserveServerSession(provider: .boosteroid, serverSessionID: id.uuidString, actions: actions)
         } catch { launchDiagnostic = L10n.text("cloud_session_in_use"); stage = .failed; return }
         setup = BoosteroidPendingWork { [self] in
             defer {
@@ -277,7 +281,7 @@ final class BoosteroidPlayer: Identifiable {
                 let socket = makeSocket(allocation.queueURL)
                 queue = socket
                 defer {
-                    if !ending, case .queue = ownership {
+                    if !ending || Task.isCancelled, case .queue = ownership {
                         ownership = .restoredQueue
                     }
                     socket.close()
@@ -415,16 +419,19 @@ final class BoosteroidPlayer: Identifiable {
             }
         }
         guard !ending else { return }
+        try Task.checkCancellation()
         operation = "native/socket"
         peer = try coordinator.attachLocalPeer(for: .boosteroid)
-        stage = .connecting
+        if stage != .rejoining {
+            stage = .connecting
+        }
         let socket = makeSocket(url)
         control = socket
         let connectionID = UUID()
         self.connectionID = connectionID
         let native = BoosteroidNativeTransport(socket: socket, mode: mode, present: sink, menu: { [weak self] in self?.toggleMenu() },
                                                ready: { [weak self] in
-                                                   guard let self, self.connectionID == connectionID, !ending, stage == .connecting else { return }
+                                                   guard let self, self.connectionID == connectionID, !ending, awaitingFirstFrame else { return }
                                                    startupProgress = nil
                                                    stage = .playing
                                                    monitorPlayback(connectionID: connectionID)
@@ -457,7 +464,7 @@ final class BoosteroidPlayer: Identifiable {
     }
 
     private func receivedProgress(_ percent: Int, connectionID: UUID) {
-        guard connectionID == self.connectionID, stage == .connecting, !ending, percent > (startupProgress ?? -1) else { return }
+        guard connectionID == self.connectionID, awaitingFirstFrame, !ending, percent > (startupProgress ?? -1) else { return }
         startupProgress = percent
         if percent > 0 {
             armFrameWatchdog(connectionID: connectionID)
@@ -470,14 +477,14 @@ final class BoosteroidPlayer: Identifiable {
             do {
                 try await waitForFrameProgress()
                 try Task.checkCancellation()
-                guard let self, stage == .connecting else { return }
+                guard let self, awaitingFirstFrame else { return }
                 mediaFailed(URLError(.timedOut), connectionID: connectionID)
             } catch {}
         }
     }
 
     private func mediaFailed(_ error: Error = BoosteroidError.invalidResponse, connectionID: UUID) {
-        guard self.connectionID == connectionID, !ending, stage == .connecting || stage == .playing else { return }
+        guard self.connectionID == connectionID, !ending, awaitingFirstFrame || stage == .playing else { return }
         launchDiagnostic = BoosteroidError.diagnostic(stage == .playing ? "native/stream" : "native/first-frame", error)
         stage = .cleanupRequired
         releaseMedia()
@@ -530,7 +537,7 @@ final class BoosteroidPlayer: Identifiable {
 
     var canCancelAccountQueue: Bool {
         if case .restoredQueue = ownership {
-            return stage == .cleanupRequired
+            return stage == .cleanupRequired && !ending
         }
         return false
     }
@@ -554,6 +561,27 @@ final class BoosteroidPlayer: Identifiable {
         }
     }
 
+    var awaitingFirstFrame: Bool {
+        stage == .connecting || stage == .rejoining
+    }
+
+    func cancelRejoin() {
+        guard stage == .rejoining, !ending else { return }
+        rejoinID = nil
+        setup?.cancel()
+        setup = nil
+        releaseMedia()
+        stage = .cleanupRequired
+    }
+
+    func releaseIdleRecovery() {
+        guard stage == .cleanupRequired, !ending, setup == nil, peer == nil,
+              !coordinator.isEndingServerSession, let lease, lease.id == coordinator.serverSession?.id else { return }
+        coordinator.endServerSession(lease)
+        self.lease = nil
+        stage = .ended
+    }
+
     func rejoin() {
         rejoin(expectedSessionID: nil)
     }
@@ -561,25 +589,32 @@ final class BoosteroidPlayer: Identifiable {
     private func rejoin(expectedSessionID: String?) {
         guard canRejoin, let surface, let lease, !ending else { return }
         let sink = surface.nativeFrameSink()
-        stage = .connecting
+        let attempt = UUID()
+        rejoinID = attempt
+        stage = .rejoining
         launchDiagnostic = nil
         endDiagnostic = nil
         setup = BoosteroidPendingWork { [self] in
             defer {
-                setup = nil
-                if stage == .cleanupRequired {
-                    ending = false
+                if rejoinID == attempt {
+                    setup = nil
+                    rejoinID = nil
+                    if stage == .cleanupRequired {
+                        ending = false
+                    }
                 }
             }
             do {
+                try Task.checkCancellation()
                 if let mediaDrain {
                     operation = "native/close"
                     try await withBoosteroidTimeout(cleanupTimeout) { try await mediaDrain.wait() }
+                    try Task.checkCancellation()
                     self.mediaDrain = nil
                 }
                 operation = "rejoin/last-session"
                 let last = try await read { try await $0.lastSession() }
-                guard !ending else { return }
+                guard !ending, rejoinID == attempt else { return }
                 let start: BoosteroidAllocation.Start
                 switch ownership {
                 case let .allocated(owned):
@@ -602,13 +637,13 @@ final class BoosteroidPlayer: Identifiable {
                     await persistence.saveBoosteroidSession(.init(appID: allocation.gameID, sessionID: id, startSubmittedAt: startSubmittedAt), accountID: allocation.accountID)
                 default: return
                 }
-                guard !ending else { return }
+                guard !ending, rejoinID == attempt else { return }
                 if lease.serverSessionID != start.sessionId {
                     self.lease = try coordinator.bindServerSession(lease, to: start.sessionId)
                 }
                 try await connect(start: start, sink: sink)
             } catch {
-                guard !ending else { return }
+                guard !ending, rejoinID == attempt else { return }
                 launchDiagnostic = BoosteroidError.diagnostic(operation, error)
                 stage = .cleanupRequired
             }
@@ -634,6 +669,9 @@ final class BoosteroidPlayer: Identifiable {
     }
 
     func didEnterBackground() async {
+        if stage == .rejoining {
+            cancelRejoin(); return
+        }
         if recoveryOnly, peer == nil {
             return
         }
@@ -651,13 +689,13 @@ final class BoosteroidPlayer: Identifiable {
         }
     }
 
-    private func reconcile() async -> Bool {
+    private func reconcile(forProviderSwitch: Bool = false) async -> Bool {
         ending = true
         if let activityPrompt {
             dismissActivity(activityPrompt)
         }
+        let intent = forProviderSwitch ? .endAndSwitch : (nextEndIntent?.intent ?? .check)
         stage = .ending
-        let intent = nextEndIntent?.intent ?? .check
         nextEndIntent = nil
         recoveryTarget = nil
         endDiagnostic = nil
@@ -670,6 +708,10 @@ final class BoosteroidPlayer: Identifiable {
             }
         } catch {
             setup?.cancel()
+            // The original socket is closed. A late enqueue cannot prove who owns the current queue.
+            if case .queue = ownership {
+                ownership = .restoredQueue
+            }
             let step = cleanupOperation ?? "cleanup"
             if (error as? URLError)?.code == .timedOut {
                 endDiagnostic = step + " · " + L10n.text("provider_sync_timed_out")
@@ -760,10 +802,9 @@ final class BoosteroidPlayer: Identifiable {
                 }
             }
         case let .allocated(start):
-            if case .discover = intent {
-                confirmed = try await endConfirmedSession(start)
-            } else {
-                confirmed = try await endAllocatedSession(start)
+            switch intent {
+            case .discover, .endAndSwitch: confirmed = try await endConfirmedSession(start)
+            default: confirmed = try await endAllocatedSession(start)
             }
         }
         return confirmed

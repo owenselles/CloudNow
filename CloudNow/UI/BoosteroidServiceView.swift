@@ -143,7 +143,7 @@ struct BoosteroidServiceView: View {
     }
 
     private func leaveLogin() {
-        model.cancel()
+        model.leaveLogin(sessions: sessions)
         providers.select(nil)
     }
 

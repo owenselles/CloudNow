@@ -909,6 +909,26 @@ final class CloudNowUITests: XCTestCase {
     }
 
     @MainActor
+    func testBoosteroidCancelAndBackDuringRejoinReturnToRecovery() {
+        let app = makeApp(extraArguments: ["--cloudnow-ui-service-chooser", "--cloudnow-ui-boosteroid-recovery", "--cloudnow-ui-boosteroid-slow-rejoin"])
+        app.launch()
+        let choice = app.buttons["Boosteroid"]
+        XCTAssertTrue(choice.waitForExistence(timeout: 8))
+        focusAndSelect(choice, directions: [.right], pressesPerDirection: 3)
+        let rejoin = app.buttons["Rejoin Session"]
+        XCTAssertTrue(rejoin.waitForExistence(timeout: 10))
+        for button in [XCUIRemote.Button.select, .menu] {
+            focusAndSelect(rejoin, directions: [.up, .down], pressesPerDirection: 2)
+            let cancel = app.buttons["Cancel"]
+            XCTAssertTrue(cancel.waitForExistence(timeout: 4))
+            XCTAssertTrue(waitForFocus(cancel))
+            XCUIRemote.shared.press(button)
+            XCTAssertTrue(rejoin.waitForExistence(timeout: 4))
+            XCTAssertTrue(app.buttons["End Session"].exists)
+        }
+    }
+
+    @MainActor
     func testBoosteroidCanDeclineADiscoveredLiveSession() {
         let app = makeApp(extraArguments: ["--cloudnow-ui-service-chooser", "--cloudnow-ui-boosteroid-recovery", "--cloudnow-ui-boosteroid-discovered-game"])
         app.launch()
