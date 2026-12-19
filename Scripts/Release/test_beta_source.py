@@ -48,6 +48,15 @@ class BetaSourceTests(unittest.TestCase):
         self.assertEqual(beta_source.parse_pr_numbers("151, 150, 152"), [151, 150, 152])
         self.assertEqual(beta_source.parse_pr_numbers("150"), [150])
 
+    def test_beta_workflows_disable_actions_cache(self):
+        workflows = Path(__file__).resolve().parents[2] / ".github" / "workflows"
+        for name in ("pr-beta-release.yml", "beta-codeql.yml"):
+            with self.subTest(workflow=name):
+                lines = (workflows / name).read_text(encoding="utf-8").splitlines()
+                self.assertIn("cache-mode: none", lines)
+                modes = [line.strip() for line in lines if line.lstrip().startswith("cache-mode:")]
+                self.assertEqual(modes, ["cache-mode: none"])
+
     def test_parse_rejects_invalid_or_duplicate_numbers(self):
         for value in ("", "0", "-1", "150,", "150 151", "150,150", "#150"):
             with self.subTest(value=value), self.assertRaises(beta_source.BetaError):

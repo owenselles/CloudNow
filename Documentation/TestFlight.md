@@ -224,9 +224,8 @@ for all jobs and the comparison gate to succeed.
 
 The Beta Release workflow disables GitHub Actions cache access using
 `cache-mode: none`. The restriction also applies to every reusable workflow it
-calls, and the dedicated scan verifies its effective cache mode before checking
-out candidate code. This prevents a fork contribution from poisoning caches used
-by other releases.
+calls. GitHub enforces this policy when issuing the job's cache token, which
+prevents a fork contribution from poisoning caches used by other releases.
 
 The gate compares the candidate findings against the baseline. A newly
 introduced finding with high or critical security severity, or one reported at
