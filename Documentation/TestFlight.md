@@ -5,12 +5,37 @@ receives releases from `main`. [Beta](https://testflight.apple.com/join/UrcQqxhc
 receives builds combining selected open pull requests for testing before merge.
 Both groups use the same protected TestFlight signing and upload process.
 
-`Build and Release IPA` runs automatically after successful tests on `main`
-and creates the stable GitHub IPA with its existing sideload identity.
+`Build and Release IPA` automatically evaluates changes after successful tests
+on `main` and creates the stable GitHub IPA with its existing sideload identity
+when a release is needed.
 `Release to TestFlight` is the manual Stable upload workflow. `Beta Release`
 builds an unsigned GitHub pre-release IPA and a signed TestFlight Beta build
 from the same combined source. TestFlight builds independently with the
 configured bundle and team identifiers.
+
+## Automatic GitHub IPA release
+
+After successful Tests on a `main` push, the release workflow compares the
+original and tested commits to evaluate every changed path. It skips the IPA
+archive and GitHub release when all changes are confined to the following paths.
+
+- `Documentation/`, `docs/`, `App Store Media/`, `README.md`, `CONTRIBUTING.md`,
+  `AGENTS.md`, `CLAUDE.md`, `LICENSE`, `index.html`, and `privacy.html` for
+  documentation, website content, and store media.
+- `Scripts/` for release automation, test tooling, and community tooling outside
+  the app build.
+- `CloudNowTests/`, `CloudNowUITests/`, and `CloudNow.xctestplan` for test-only
+  changes outside the app archive.
+- `.github/`, `.gitlab/`, `.agents/`, `.claude/`, `.gitlab-ci.yml`,
+  `.gitlab-ci.yaml`, `.gitignore`, `.git-blame-ignore-revs`,
+  `.pre-commit-config.yaml`, `.swiftformat`, `.swiftlint.yml`, `skills-lock.json`,
+  and `Local.xcconfig.example` for CI and repository metadata.
+
+App source, resources, shared Xcode project files, and other paths trigger a
+release even when combined with the paths above. The workflow builds a release
+if it cannot determine the exact push range. Tests and Lint run for `main` and
+pull requests. Beta and Stable TestFlight releases use their manual workflow
+controls below.
 
 ## Required GitHub setup
 
@@ -77,18 +102,56 @@ base64 -i /path/to/profile.mobileprovision | pbcopy
 Paste each result into its corresponding environment secret. Paste the `.p8`
 as text. Never commit or upload private signing files as workflow artifacts.
 
+## Release inputs
+
+Both release workflows accept build numbers such as `12`, `12.1`, and
+`12.1.2`. Use a positive first component from 1 to 9999, optionally followed
+by one or two dot-separated components from 0 to 99. Enter each component
+without leading zeros. The workflow preserves the supplied build string when
+building and finding the uploaded version in App Store Connect. Stable and
+Beta use the same App Store Connect app, so choose an unused build number across
+both groups. Apple interprets omitted trailing components as zeros, so treat
+`12`, `12.0`, and `12.0.0` as equivalent when choosing an unused number.
+See [Apple's build string documentation](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleversion).
+
+The **What to Test** field in GitHub's **Run workflow** form accepts a single
+line. Enter `\n` to create a line break and `\\` to enter a literal backslash.
+Here is an example of a single-line input.
+
+```text
+Verify sign-in.\nCheck streaming.\nConfirm settings are preserved.
+```
+
+Testers receive these notes as three lines. The Beta workflow also includes the
+selected pull request links in its generated notes.
+
+To supply actual multiline text, save your notes in `notes.txt` and pass the
+file to [GitHub CLI](https://cli.github.com/manual/gh_workflow_run). Actual line
+breaks are preserved, and the same backslash escapes apply to the file.
+
+```bash
+gh workflow run pr-beta-release.yml --ref main \
+  -f pr_numbers=160 -f version=1.2 -f build_number=12.1 \
+  -F what_to_test=@notes.txt
+
+gh workflow run testflight.yml --ref main \
+  -f version=1.2 -f build_number=12.1.2 \
+  -f include_external_testers=true -F what_to_test=@notes.txt
+```
+
+The notes are visible to testers and in the workflow run metadata.
+
 ## Stable release
 
 1. After merging this workflow, wait for Tests and Lint on the intended `main`
    commit to pass. Complete applicable [release validation](ReleaseValidation.md).
 2. Open **Actions > Release to TestFlight > Run workflow** and select `main`.
-3. Enter the intended version and a new, unused build number after checking
-   App Store Connect. **Include external Stable testers** is checked by default.
-   Clear it to skip external distribution for this run. You can still add the build
-   to an external group later in App Store Connect. Enter optional **What to
-   Test** notes when distributing externally. The notes are visible to testers
-   and in the workflow run metadata. No app-specific version or build defaults
-   are stored.
+3. Enter the intended version and a new, unused [build number](#release-inputs)
+   after checking App Store Connect. **Include external Stable testers** is
+   checked by default. Clear it to skip external distribution for this run. You
+   can still add the build to an external group later in App Store Connect.
+   Enter optional **What to Test** notes when distributing externally. No
+   app-specific version or build defaults are stored.
 4. Once the unsigned build succeeds, approve its `testflight` environment job.
    Either `owenselles` or `aarikmudgal` can dispatch and self-approve.
 5. With **Include external Stable testers** checked, the workflow distributes
@@ -104,9 +167,9 @@ as text. Never commit or upload private signing files as workflow artifacts.
    CodeQL, and all other reported checks on its current head. Workflow-file
    changes must be reviewed and merged before they can be used to run a beta.
    For a single PR, you can also enter its branch name to verify the source.
-3. Enter the TestFlight version and a new build number. Add optional **What to
-   Test** notes describing what testers should focus on. The workflow includes
-   the selected PR links in the generated notes.
+3. Enter the TestFlight version and a new [build number](#release-inputs). Add
+   optional **What to Test** notes describing what testers should focus on. The
+   workflow includes the selected PR links in the generated notes.
 4. The workflow pins the selected `main` commit and each PR's head commit,
    merges them in the specified order into a temporary candidate branch, and
    runs Tests and Lint on the combined source. A conflicting merge or a failed
@@ -145,9 +208,7 @@ already be configured in App Store Connect. The workflow sets per-build
 
 Re-runs are deliberately rejected, including re-running only the upload job.
 Start a new manual run. If Apple already accepted the previous upload, use a new
-build number. Stable and Beta use the same App Store Connect app, so choose an
-unused build number across both groups. Releases are serialized; avoid queuing
-several versions at once.
+build number. Releases are serialized; avoid queuing several versions at once.
 
 ## Security and maintenance
 

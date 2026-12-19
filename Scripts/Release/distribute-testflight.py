@@ -14,6 +14,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
 
+from testflight_inputs import BUILD_NUMBER_DESCRIPTION, decode_what_to_test, is_valid_build_number
+
 
 API_ROOT = "https://api.appstoreconnect.apple.com/v1"
 EXTERNAL_GROUP_NAMES = {"Beta", "Stable"}
@@ -373,7 +375,7 @@ def required_env(name):
     return value
 
 
-def main(check_group_only=False):
+def main(check_group_only=False, decode_notes=False):
     key_id = required_env("ASC_KEY_ID")
     issuer_id = required_env("ASC_ISSUER_ID")
     private_key = required_env("ASC_PRIVATE_KEY")
@@ -382,6 +384,8 @@ def main(check_group_only=False):
     build_number = required_env("BUILD_NUMBER")
     group_name = required_env("TESTFLIGHT_GROUP")
     notes = os.environ.pop("WHAT_TO_TEST", "")
+    if decode_notes:
+        notes = decode_what_to_test(notes)
 
     if group_name not in EXTERNAL_GROUP_NAMES:
         raise ReleaseError('TESTFLIGHT_GROUP must be "Beta" or "Stable".')
@@ -393,8 +397,8 @@ def main(check_group_only=False):
         raise ReleaseError("APPLE_BUNDLE_ID is not a valid bundle identifier.")
     if not re.fullmatch(r"[0-9]{1,4}\.[0-9]{1,2}(?:\.[0-9]{1,2})?", version):
         raise ReleaseError("VERSION is not a valid app version.")
-    if not re.fullmatch(r"[1-9][0-9]{0,3}", build_number):
-        raise ReleaseError("BUILD_NUMBER is not a valid build number.")
+    if not is_valid_build_number(build_number):
+        raise ReleaseError(f"BUILD_NUMBER is not a valid build number. {BUILD_NUMBER_DESCRIPTION}")
 
     client = AppStoreConnect(key_id, issuer_id, private_key)
     del private_key
@@ -430,9 +434,10 @@ def main(check_group_only=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-group", action="store_true", help="Verify the configured external group before uploading.")
+    parser.add_argument("--decode-notes", action="store_true", help="Decode escaped newlines and backslashes in user-entered notes.")
     args = parser.parse_args()
     try:
-        main(check_group_only=args.check_group)
+        main(check_group_only=args.check_group, decode_notes=args.decode_notes)
     except ReleaseError as error:
         print(f"::error::{error}")
         raise SystemExit(1) from None

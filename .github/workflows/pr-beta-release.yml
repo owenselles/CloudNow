@@ -16,11 +16,11 @@ on:
         required: true
         type: string
       build_number:
-        description: New, unused TestFlight build number
+        description: New, unused TestFlight build number (e.g. 12, 12.1, 12.1.2)
         required: true
         type: string
       what_to_test:
-        description: Optional additional TestFlight testing notes
+        description: 'Optional additional TestFlight testing notes (use \n for line breaks)'
         required: false
         type: string
 
