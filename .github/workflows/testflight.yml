@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       build_number:
-        description: New, unused build number
+        description: New, unused build number (e.g. 12, 12.1, 12.1.2)
         required: true
         type: string
       include_external_testers:
@@ -16,7 +16,7 @@ on:
         type: boolean
         default: true
       what_to_test:
-        description: Optional TestFlight notes for external distribution
+        description: 'Optional TestFlight notes for external distribution (use \n for line breaks)'
         required: false
         type: string
   workflow_call:
@@ -107,7 +107,10 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$VERSION" =~ ^[0-9]{1,4}\.[0-9]{1,2}(\.[0-9]{1,2})?$ ]] || exit 1
-          [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]{0,3}$ ]] || exit 1
+          if [[ ! "$BUILD_NUMBER" =~ ^[1-9][0-9]{0,3}(\.(0|[1-9][0-9]?)){0,2}$ ]]; then
+            echo "::error::Enter a build number such as 12, 12.1, or 12.1.2."
+            exit 1
+          fi
 
       - name: Checkout selected release commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -143,6 +146,12 @@ jobs:
             PRODUCT_BUNDLE_IDENTIFIER="$APPLE_BUNDLE_ID" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
             MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO
+          archived_build_number="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' \
+            "$RUNNER_TEMP/CloudNow.xcarchive/Products/Applications/CloudNow.app/Info.plist")"
+          if [[ "$archived_build_number" != "$BUILD_NUMBER" ]]; then
+            echo "::error::The archived build number differs from the requested TestFlight build number."
+            exit 1
+          fi
           COPYFILE_DISABLE=1 tar -czf "$RUNNER_TEMP/CloudNow.xcarchive.tar.gz" \
             -C "$RUNNER_TEMP" CloudNow.xcarchive
 
@@ -258,6 +267,7 @@ jobs:
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_BUNDLE_ID: ${{ secrets.APPLE_BUNDLE_ID }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
           APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
@@ -285,4 +295,6 @@ jobs:
           BUILD_NUMBER: ${{ inputs.build_number }}
           WHAT_TO_TEST: ${{ inputs.what_to_test }}
           TESTFLIGHT_GROUP: ${{ github.workflow_ref == 'owenselles/CloudNow/.github/workflows/pr-beta-release.yml@refs/heads/main' && 'Beta' || 'Stable' }}
-        run: python3 Scripts/Release/distribute-testflight.py
+        run: >-
+          python3 Scripts/Release/distribute-testflight.py
+          ${{ github.workflow_ref == 'owenselles/CloudNow/.github/workflows/testflight.yml@refs/heads/main' && '--decode-notes' || '' }}

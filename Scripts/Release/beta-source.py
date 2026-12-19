@@ -9,6 +9,8 @@ import subprocess
 import sys
 import uuid
 
+from testflight_inputs import BUILD_NUMBER_DESCRIPTION, decode_what_to_test, is_valid_build_number
+
 
 SHA = re.compile(r"[0-9a-f]{40}")
 
@@ -218,8 +220,8 @@ def resolve():
         raise BetaError("The optional branch must be omitted when selecting multiple PRs.")
     if not re.fullmatch(r"[0-9]{1,4}\.[0-9]{1,2}(\.[0-9]{1,2})?", os.environ["VERSION"]):
         raise BetaError("Invalid TestFlight version.")
-    if not re.fullmatch(r"[1-9][0-9]{0,3}", os.environ["BUILD_NUMBER"]):
-        raise BetaError("Invalid TestFlight build number.")
+    if not is_valid_build_number(os.environ["BUILD_NUMBER"]):
+        raise BetaError(f"Invalid TestFlight build number. {BUILD_NUMBER_DESCRIPTION}")
 
     base_sha = os.environ["GITHUB_SHA"]
     if not SHA.fullmatch(base_sha):
@@ -242,8 +244,9 @@ def resolve():
     notes = ["Included pull requests:"]
     for number, title in zip(numbers, titles):
         notes.append(f"#{number} — {title}\nhttps://github.com/{os.environ['GITHUB_REPOSITORY']}/pull/{number}")
-    if os.environ.get("WHAT_TO_TEST", "").strip():
-        notes.extend(["", os.environ["WHAT_TO_TEST"]])
+    user_notes = decode_what_to_test(os.environ.get("WHAT_TO_TEST", ""))
+    if user_notes.strip():
+        notes.extend(["", user_notes])
 
     # Create a unique ref with an explicit nonexistence lease. The ref keeps the
     # combined commit accessible to independent read-only runners until cleanup.

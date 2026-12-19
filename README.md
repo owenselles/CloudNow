@@ -182,11 +182,13 @@ not copied between files.
 
 Maintainers can open **Actions > Beta Release > Run workflow**, select `main`,
 enter one PR number or a comma-separated list (for example, `113,114,115`),
-and supply a TestFlight version and a new build number. The workflow combines
-the pinned PR heads with the selected `main` commit, runs Tests and Lint on
-the combined code, publishes an unsigned GitHub pre-release IPA, and uses the
-protected TestFlight release process to distribute a signed build to the
-external Beta group. The [TestFlight release guide](Documentation/TestFlight.md#beta-release)
+and supply a TestFlight version and a new build number such as `12.1` or `12.1.2`.
+Both Beta and Stable releases support
+[dotted build numbers and multiline testing notes](Documentation/TestFlight.md#release-inputs).
+The Beta workflow combines the pinned PR heads with the selected `main` commit,
+runs Tests and Lint on the combined code, publishes an unsigned GitHub
+pre-release IPA, and uses the protected TestFlight release process to distribute
+a signed build to the external Beta group. The [TestFlight release guide](Documentation/TestFlight.md#beta-release)
 describes PR selection, approval, and distribution. The automatic GitHub IPA
 release after successful tests on `main` continues for stable code.
 GitHub pre-releases are accessible to repository readers. Run the updated

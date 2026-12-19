@@ -4,10 +4,12 @@
 import importlib.util
 import io
 import os
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import ANY, Mock, patch
+from urllib.parse import parse_qs, urlsplit
 
 
 spec = importlib.util.spec_from_file_location("distribute_testflight", Path(__file__).with_name("distribute-testflight.py"))
@@ -81,6 +83,51 @@ class TestDistribution(unittest.TestCase):
                     distribution.main()
                 connect.assert_not_called()
 
+    def test_rejects_invalid_build_number_before_api_access(self):
+        for build_number in ("12.", "12.01", "12.1.2.3", "12.100"):
+            with self.subTest(build_number=build_number), patch.dict(
+                os.environ, self.environment("Stable") | {"BUILD_NUMBER": build_number}, clear=True
+            ), patch.object(distribution, "AppStoreConnect") as connect:
+                with self.assertRaisesRegex(distribution.ReleaseError, "BUILD_NUMBER is not a valid build number"):
+                    distribution.main()
+                connect.assert_not_called()
+
+    def test_find_build_matches_exact_dotted_build_number(self):
+        for build_number in ("12.1", "12.1.2", "12.1.0"):
+            with self.subTest(build_number=build_number):
+                client = Mock()
+                expected = {
+                    "id": "build",
+                    "attributes": {"version": build_number, "processingState": "VALID"},
+                    "relationships": {"preReleaseVersion": {"data": {"id": "version"}}},
+                }
+                client.request.return_value = {
+                    "data": [{**expected, "id": "other", "attributes": {**expected["attributes"], "version": "12"}}, expected],
+                    "included": [{"id": "version", "attributes": {"version": "1.8.0", "platform": "TV_OS"}}],
+                }
+                with redirect_stdout(io.StringIO()):
+                    build = distribution.find_build(client, "app", "1.8.0", build_number, time.monotonic() + 1)
+
+                self.assertEqual(build, expected)
+                method, url = client.request.call_args.args
+                self.assertEqual(method, "GET")
+                self.assertEqual(urlsplit(url).path, "/builds")
+                self.assertEqual(parse_qs(urlsplit(url).query)["filter[version]"], [build_number])
+
+    def test_writes_multiline_notes_to_app_store_connect(self):
+        client = Mock()
+        client.list_resources.return_value = []
+        notes = "Verify login.\nCheck streaming."
+
+        with redirect_stdout(io.StringIO()):
+            distribution.set_what_to_test(client, "build", "en-US", notes)
+
+        client.request.assert_called_once_with(
+            "POST", "/betaBuildLocalizations",
+            {"data": {"type": "betaBuildLocalizations", "attributes": {"locale": "en-US", "whatsNew": notes},
+                      "relationships": {"build": {"data": {"type": "builds", "id": "build"}}}}},
+        )
+
     def test_preflight_has_no_build_side_effects(self):
         client = Mock()
         replacements = {
@@ -113,12 +160,17 @@ class TestDistribution(unittest.TestCase):
                     "submit_for_review": Mock(return_value={"attributes": {"betaReviewState": "WAITING_FOR_REVIEW"}}),
                     "wait_for_approval": Mock(),
                 }
-                env = self.environment(name) | {"WHAT_TO_TEST": "Test notes"}
+                build_number = "12.1" if name == "Beta" else "12.1.2"
+                expected_notes = "Test login.\nCheck C:\\new\nCheck streaming."
+                # The Beta resolver has already processed its user-entered notes.
+                notes = expected_notes if name == "Beta" else r"Test login.\nCheck C:\\new" + "\nCheck streaming."
+                env = self.environment(name) | {"BUILD_NUMBER": build_number, "WHAT_TO_TEST": notes}
                 with patch.dict(os.environ, env, clear=True):
                     with patch.multiple(distribution, **replacements), redirect_stdout(io.StringIO()):
-                        distribution.main()
+                        distribution.main(decode_notes=name == "Stable")
                 replacements["find_external_group"].assert_called_once_with(client, "app", name)
-                replacements["set_what_to_test"].assert_called_once_with(client, "build", "en-US", "Test notes")
+                replacements["find_build"].assert_called_once_with(client, "app", "1.8.0", build_number, ANY)
+                replacements["set_what_to_test"].assert_called_once_with(client, "build", "en-US", expected_notes)
                 replacements["add_group_access"].assert_called_once_with(client, "build", identifier, name)
                 replacements["wait_for_approval"].assert_called_once_with(client, "build", ANY, name)
                 client.close.assert_called_once()

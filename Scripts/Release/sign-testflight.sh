@@ -111,7 +111,11 @@ import os
 import pathlib
 import plistlib
 
-path = pathlib.Path(os.environ["RUNNER_TEMP"]) / "testflight-signing/signed-entitlements.plist"
+directory = pathlib.Path(os.environ["RUNNER_TEMP"]) / "testflight-signing"
+info = plistlib.loads((directory / "exported/Payload/CloudNow.app/Info.plist").read_bytes())
+if info.get("CFBundleVersion") != os.environ["BUILD_NUMBER"]:
+    raise SystemExit("The exported build number differs from the requested TestFlight build number")
+path = directory / "signed-entitlements.plist"
 entitlements = plistlib.loads(path.read_bytes())
 team, bundle = os.environ["APPLE_TEAM_ID"], os.environ["APPLE_BUNDLE_ID"]
 if not (

@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 SPEC = importlib.util.spec_from_file_location("beta_source", Path(__file__).with_name("beta-source.py"))
@@ -24,6 +24,44 @@ class BetaSourceTests(unittest.TestCase):
         for value in ("", "0", "-1", "150,", "150 151", "150,150", "#150"):
             with self.subTest(value=value), self.assertRaises(beta_source.BetaError):
                 beta_source.parse_pr_numbers(value)
+
+    def test_resolve_accepts_dotted_build_and_only_decodes_user_notes(self):
+        for build_number in ("12.1", "12.1.2"):
+            with self.subTest(build_number=build_number):
+                environment = {
+                    "PR_NUMBERS": "150",
+                    "VERSION": "1.8.0",
+                    "BUILD_NUMBER": build_number,
+                    "GITHUB_SHA": "a" * 40,
+                    "GITHUB_REPOSITORY": "owenselles/CloudNow",
+                    "GITHUB_RUN_ID": "123",
+                    "WHAT_TO_TEST": r"First\nSecond\\n" + "\nThird",
+                }
+                replacements = {
+                    "read_pr": Mock(return_value=(self.pr, r"PR title with literal \n")),
+                    "require_pr_checks": Mock(),
+                    "recheck_prs": Mock(),
+                    "combine": Mock(return_value="c" * 40),
+                    "git": Mock(),
+                    "write_output": Mock(),
+                }
+                with patch.dict(os.environ, environment, clear=True), patch.multiple(beta_source, **replacements):
+                    beta_source.resolve()
+
+                replacements["write_output"].assert_any_call(
+                    "what_to_test",
+                    "Included pull requests:\n#150 — PR title with literal \\n\n"
+                    "https://github.com/owenselles/CloudNow/pull/150\n\nFirst\nSecond\\n\nThird",
+                )
+
+    def test_resolve_rejects_invalid_build_number_before_pr_access(self):
+        for build_number in ("12.", "12.01", "12.1.2.3", "12.100"):
+            with self.subTest(build_number=build_number), patch.dict(os.environ, {
+                "PR_NUMBERS": "150", "VERSION": "1.8.0", "BUILD_NUMBER": build_number,
+            }, clear=True), patch.object(beta_source, "read_pr") as read_pr:
+                with self.assertRaisesRegex(beta_source.BetaError, "Invalid TestFlight build number"):
+                    beta_source.resolve()
+                read_pr.assert_not_called()
 
     def test_verify_requires_original_base_and_heads(self):
         pr = {"number": 150, "branch": "feat/example", "sha": "b" * 40}
