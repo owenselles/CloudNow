@@ -55,6 +55,28 @@ def artifact_record():
 
 
 class WorkerIdentityTests(unittest.TestCase):
+    def test_beta_maps_every_protected_testflight_secret(self):
+        workflows = Path(__file__).resolve().parents[2] / ".github" / "workflows"
+        coordinator = (workflows / "pr-beta-release.yml").read_text(encoding="utf-8")
+        signing = (workflows / "testflight.yml").read_text(encoding="utf-8")
+        build = (workflows / "beta-worker.yml").read_text(encoding="utf-8")
+        caller = coordinator.split("\n  testflight:\n", 1)[1].split("\n  publish:\n", 1)[0]
+        declarations = signing.split("\n    secrets:\n", 1)[1].split("\nrun-name:", 1)[0]
+        protected_job = signing.split("\n  release:\n", 1)[1]
+        preflight = protected_job.split("Verify protected TestFlight credentials are available", 1)[1]
+        preflight = preflight.split("Checkout release scripts only", 1)[0]
+        self.assertIn("environment: testflight", protected_job)
+        self.assertNotIn("secrets: inherit", caller)
+        for name in ("APPLE_CERTIFICATE_BASE64", "APPLE_CERTIFICATE_PASSWORD",
+                     "APPLE_PROVISIONING_PROFILE_BASE64", "ASC_KEY_ID",
+                     "ASC_ISSUER_ID", "ASC_PRIVATE_KEY"):
+            with self.subTest(secret=name):
+                reference = f"{name}: ${{{{ secrets.{name} }}}}"
+                self.assertIn(f"{name}:\n        required: true", declarations)
+                self.assertIn(reference, caller)
+                self.assertIn(reference, preflight)
+                self.assertNotIn(reference, build)
+
     def test_archive_build_and_publication_use_configured_app_identifiers(self):
         workflows = Path(__file__).resolve().parents[2] / ".github" / "workflows"
         build = (workflows / "beta-worker.yml").read_text(encoding="utf-8")

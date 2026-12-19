@@ -63,6 +63,12 @@ The repository owner must configure these settings before adding credentials:
 | `ASC_ISSUER_ID` | Issuer ID shown with the Team keys in App Store Connect |
 | `ASC_PRIVATE_KEY` | Entire `.p8` file contents, including the BEGIN/END lines |
 
+The Beta coordinator explicitly maps these six secret names to the reusable
+TestFlight workflow. GitHub resolves their values from the `testflight`
+environment after its required approval. The same credentials serve both Beta
+and Stable releases. The signing job checks that all six are present before
+using them.
+
 6. Under **Settings > Secrets and variables > Actions**, add these two
    **repository secrets**. They contain app identifiers, not credentials:
 
