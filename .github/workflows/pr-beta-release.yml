@@ -3,179 +3,107 @@ name: Beta Release
 on:
   workflow_dispatch:
     inputs:
-      pr_number:
-        description: Open pull request number
+      pr_numbers:
+        description: Open PR numbers, comma-separated (e.g. 150,151)
         required: true
-        type: number
+        type: string
       branch:
-        description: Optional PR branch name; must match the pull request
+        description: Optional branch name for a single PR
+        required: false
+        type: string
+      version:
+        description: TestFlight version
+        required: true
+        type: string
+      build_number:
+        description: New, unused TestFlight build number
+        required: true
+        type: string
+      what_to_test:
+        description: Optional additional TestFlight testing notes
         required: false
         type: string
 
-run-name: "PR #${{ inputs.pr_number }} beta release"
-
-concurrency:
-  group: beta-release-pr-${{ inputs.pr_number }}
-  cancel-in-progress: false
+run-name: "Beta release for PRs ${{ inputs.pr_numbers }}"
 
 permissions: {}
 
 jobs:
   resolve:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       actions: read
       checks: read
+      contents: write
       pull-requests: read
       statuses: read
     outputs:
-      branch: ${{ steps.source.outputs.branch }}
       commit_sha: ${{ steps.source.outputs.commit_sha }}
-      source_label: ${{ steps.source.outputs.source_label }}
+      source_manifest: ${{ steps.source.outputs.source_manifest }}
       tag: ${{ steps.source.outputs.tag }}
+      what_to_test: ${{ steps.source.outputs.what_to_test }}
     steps:
-      - name: Resolve beta source
-        id: source
+      - name: Authorize triggering user
         env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ inputs.pr_number }}
-          REQUESTED_BRANCH: ${{ inputs.branch }}
+          ACTOR_ID: ${{ github.actor_id }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          REPOSITORY_ID: ${{ github.repository_id }}
         run: |
           set -euo pipefail
-
+          case "$GITHUB_ACTOR:$ACTOR_ID" in
+            owenselles:16057141|aarikmudgal:29233905) ;;
+            *) echo "::error::Only owenselles and aarikmudgal may release beta builds."; exit 1 ;;
+          esac
+          test "$TRIGGERING_ACTOR" = "$GITHUB_ACTOR"
+          test "$GITHUB_REPOSITORY" = "owenselles/CloudNow"
+          test "$REPOSITORY_ID" = "1207891965"
+          test "$GITHUB_EVENT_NAME" = "workflow_dispatch"
           if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
             echo "::error::Select main in the Run workflow branch menu."
             exit 1
           fi
-          if [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
-            echo "::error::Enter a positive pull request number."
+          if [[ "$GITHUB_RUN_ATTEMPT" != "1" ]]; then
+            echo "::error::Start a new beta release with an unused TestFlight build number."
             exit 1
           fi
 
-          pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")"
-          if ! jq -e --arg repo "$GITHUB_REPOSITORY" \
-            '.state == "open" and .base.ref == "main" and
-             .head.repo.full_name == $repo' \
-            <<< "$pr" > /dev/null; then
-            echo "::error::PR must be open, target main, and come from this repository."
-            exit 1
-          fi
+      - name: Checkout pinned main commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
 
-          commit_sha="$(jq -r '.head.sha' <<< "$pr")"
-          branch="$(jq -r '.head.ref' <<< "$pr")"
-          if [[ ! "$commit_sha" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::PR head does not point to a commit."
-            exit 1
-          fi
+      - name: Resolve and combine beta sources
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBERS: ${{ inputs.pr_numbers }}
+          REQUESTED_BRANCH: ${{ inputs.branch }}
+          VERSION: ${{ inputs.version }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+          WHAT_TO_TEST: ${{ inputs.what_to_test }}
+        run: python3 Scripts/Release/beta-source.py resolve
 
-          requested_branch="${REQUESTED_BRANCH#refs/heads/}"
-          if [[ -n "$requested_branch" && "$requested_branch" != "$branch" ]]; then
-            echo "::error::PR #$PR_NUMBER uses branch '$branch', not '$requested_branch'."
-            exit 1
-          fi
+  tests:
+    needs: resolve
+    uses: ./.github/workflows/tests.yml
+    permissions:
+      contents: read
+    with:
+      source_sha: ${{ needs.resolve.outputs.commit_sha }}
 
-          workflow_changes="$(gh api --paginate \
-            "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" \
-            --jq '.[] | select(.filename | startswith(".github/workflows/")) | .filename')"
-          if [[ -n "$workflow_changes" ]]; then
-            echo "::error::Beta releases do not support PRs that change workflow files."
-            exit 1
-          fi
-
-          require_workflow_success() {
-            local workflow="$1"
-            local label="$2"
-            local pages
-            local latest
-
-            pages="$(gh api --paginate --slurp --method GET \
-              -H 'Accept: application/vnd.github+json' \
-              "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
-              -f event=pull_request \
-              -f head_sha="$commit_sha" \
-              -F per_page=100)"
-            latest="$(jq -c --arg commit "$commit_sha" --argjson pr "$PR_NUMBER" \
-              '[.[].workflow_runs[] |
-                select(.event == "pull_request" and .head_sha == $commit) |
-                select(any(.pull_requests[]?;
-                  .number == $pr and .head.sha == $commit))] |
-               max_by([.run_number, .run_attempt])' <<< "$pages")"
-            if [[ "$latest" == "null" ]]; then
-              echo "::error::$label has no run for PR #$PR_NUMBER at $commit_sha."
-              exit 1
-            fi
-            if ! jq -e \
-              '.status == "completed" and .conclusion == "success"' \
-              <<< "$latest" > /dev/null; then
-              echo "::error::$label has not completed successfully for $commit_sha."
-              exit 1
-            fi
-          }
-
-          require_workflow_success "tests.yml" "The PR Tests workflow"
-          require_workflow_success "lint.yml" "The PR Lint workflow"
-
-          check_pages="$(gh api --paginate --slurp --method GET \
-            -H 'Accept: application/vnd.github+json' \
-            "repos/$GITHUB_REPOSITORY/commits/$commit_sha/check-runs" \
-            -f filter=latest \
-            -F per_page=100)"
-          if [[ "$(jq '[.[].check_runs[]] | length' <<< "$check_pages")" == "0" ]]; then
-            echo "::error::No check runs were found for commit $commit_sha."
-            exit 1
-          fi
-
-          unsuccessful_checks="$(jq -r \
-            '.[].check_runs[] |
-             select(.status != "completed" or .conclusion != "success") |
-             "\(.app.slug) / \(.name): \(.status) (\(.conclusion))"' \
-            <<< "$check_pages")"
-          if [[ -n "$unsuccessful_checks" ]]; then
-            echo "::error::Every PR check run must complete successfully before a beta release."
-            echo "$unsuccessful_checks"
-            exit 1
-          fi
-
-          if ! jq -e \
-            'any(.[].check_runs[]; .app.slug == "github-advanced-security" and
-             .name == "CodeQL" and .status == "completed" and
-             .conclusion == "success")' <<< "$check_pages" > /dev/null; then
-            echo "::error::The PR CodeQL check has not completed successfully."
-            exit 1
-          fi
-
-          status_pages="$(gh api --paginate --slurp --method GET \
-            -H 'Accept: application/vnd.github+json' \
-            "repos/$GITHUB_REPOSITORY/commits/$commit_sha/status" \
-            -F per_page=100)"
-          unsuccessful_statuses="$(jq -r \
-            '.[].statuses[] | select(.state != "success") |
-             "\(.context): \(.state)"' <<< "$status_pages")"
-          if [[ -n "$unsuccessful_statuses" ]]; then
-            echo "::error::Every PR commit status must be successful before a beta release."
-            echo "$unsuccessful_statuses"
-            exit 1
-          fi
-
-          current_pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")"
-          if ! jq -e --arg repo "$GITHUB_REPOSITORY" \
-            --arg branch "$branch" --arg commit "$commit_sha" \
-            '.state == "open" and .base.ref == "main" and
-             .head.repo.full_name == $repo and .head.ref == $branch and
-             .head.sha == $commit' \
-            <<< "$current_pr" > /dev/null; then
-            echo "::error::PR changed while its checks were being validated. Run workflow again."
-            exit 1
-          fi
-
-          tag="v$(date +%Y.%m.%d)-${commit_sha:0:7}-beta.$PR_NUMBER"
-          printf 'branch=%s\n' "$branch" >> "$GITHUB_OUTPUT"
-          printf 'commit_sha=%s\n' "$commit_sha" >> "$GITHUB_OUTPUT"
-          printf 'source_label=PR #%s (%s)\n' "$PR_NUMBER" "$branch" >> "$GITHUB_OUTPUT"
-          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+  lint:
+    needs: resolve
+    uses: ./.github/workflows/lint.yml
+    permissions:
+      contents: read
+    with:
+      source_sha: ${{ needs.resolve.outputs.commit_sha }}
 
   build:
-    needs: resolve
+    needs: [resolve, tests, lint]
     runs-on: macos-26
     timeout-minutes: 120
     permissions:
@@ -188,7 +116,7 @@ jobs:
       TZ: UTC
     steps:
       - name: Checkout beta source commit
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.resolve.outputs.commit_sha }}
           fetch-depth: 1
@@ -233,7 +161,7 @@ jobs:
           zip -r CloudNow.ipa Payload/
 
       - name: Transfer IPA to release job
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: cloudnow-beta-ipa
           path: ${{ runner.temp }}/CloudNow.ipa
@@ -242,39 +170,45 @@ jobs:
 
   publish:
     needs: [resolve, build]
+    if: ${{ github.run_attempt == 1 && github.triggering_actor == github.actor }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      pull-requests: write
+      pull-requests: read
+    outputs:
+      release_url: ${{ steps.release.outputs.release_url }}
     steps:
+      - name: Checkout trusted release scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: Scripts/Release
+
+      - name: Recheck selected PR heads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.resolve.outputs.commit_sha }}
+          SOURCE_MANIFEST: ${{ needs.resolve.outputs.source_manifest }}
+        run: python3 Scripts/Release/beta-source.py verify
+
       - name: Download IPA
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: cloudnow-beta-ipa
           path: ${{ runner.temp }}/pr-beta
 
       - name: Publish GitHub pre-release
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ inputs.pr_number }}
-          BRANCH: ${{ needs.resolve.outputs.branch }}
-          SOURCE_LABEL: ${{ needs.resolve.outputs.source_label }}
+          SOURCE_MANIFEST: ${{ needs.resolve.outputs.source_manifest }}
           COMMIT_SHA: ${{ needs.resolve.outputs.commit_sha }}
           TAG: ${{ needs.resolve.outputs.tag }}
+          VERSION: ${{ inputs.version }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
         run: |
           set -euo pipefail
-
-          pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")"
-          if ! jq -e --arg repo "$GITHUB_REPOSITORY" \
-            --arg branch "$BRANCH" --arg commit "$COMMIT_SHA" \
-            '.state == "open" and .base.ref == "main" and
-             .head.repo.full_name == $repo and .head.ref == $branch and
-             .head.sha == $commit' \
-            <<< "$pr" > /dev/null; then
-            echo "::error::PR changed while the beta IPA was building. Run workflow again."
-            exit 1
-          fi
-          source_url="https://github.com/$GITHUB_REPOSITORY/pull/$PR_NUMBER"
 
           refs="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG")"
           if jq -e --arg ref "refs/tags/$TAG" \
@@ -283,11 +217,20 @@ jobs:
             exit 1
           fi
 
-          comment_marker="<!-- cloudnow-beta-release -->"
+          base_sha="$(jq -r '.base_sha' <<< "$SOURCE_MANIFEST")"
+          pr_rows="$(jq -r --arg repo "$GITHUB_REPOSITORY" '
+            .prs[] | "| [#\(.number)](https://github.com/\($repo)/pull/\(.number)) | `\(.sha)` |"
+          ' <<< "$SOURCE_MANIFEST")"
+          notes="Combined beta build of the following pull requests, in merge order.
 
-          notes="Beta build of $SOURCE_LABEL: $source_url
+          | Pull request | Pinned head commit |
+          | --- | --- |
+          $pr_rows
 
-          Tested commit: $COMMIT_SHA
+          Base main commit: $base_sha
+          Tested combined commit: $COMMIT_SHA
+
+          TestFlight version $VERSION ($BUILD_NUMBER) is scheduled for distribution to the Beta group separately.
 
           This IPA is unsigned. Sign and sideload it to test on Apple TV."
           release_url="$(gh release create "$TAG" "$RUNNER_TEMP/pr-beta/CloudNow.ipa" \
@@ -298,21 +241,95 @@ jobs:
             --prerelease \
             --latest=false)"
           echo "Beta release: $release_url" >> "$GITHUB_STEP_SUMMARY"
+          echo "release_url=$release_url" >> "$GITHUB_OUTPUT"
 
-          comment_body="$comment_marker
+  notify:
+    needs: [resolve, publish]
+    if: ${{ github.run_attempt == 1 && github.triggering_actor == github.actor }}
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Comment on all included PRs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_MANIFEST: ${{ needs.resolve.outputs.source_manifest }}
+          COMMIT_SHA: ${{ needs.resolve.outputs.commit_sha }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          RELEASE_URL: ${{ needs.publish.outputs.release_url }}
+          VERSION: ${{ inputs.version }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+        run: |
+          set -euo pipefail
+          pr_rows="$(jq -r --arg repo "$GITHUB_REPOSITORY" '
+            .prs[] | "| [#\(.number)](https://github.com/\($repo)/pull/\(.number)) | `\(.sha)` |"
+          ' <<< "$SOURCE_MANIFEST")"
 
-          ### ✅ Beta release ready for testing
+          comment_body="<!-- cloudnow-beta-release -->
 
-          A beta build is available for this PR.
+          ### ✅ Combined GitHub beta release ready for testing
 
-          [View beta release]($release_url)
+          [View beta release]($RELEASE_URL)
 
           | | |
           | --- | --- |
           | Version | \`$TAG\` |
-          | Commit | \`${COMMIT_SHA:0:7}\` |"
+          | Combined commit | \`$COMMIT_SHA\` |
+          | TestFlight build | $VERSION ($BUILD_NUMBER) |
 
-          jq -n --arg body "$comment_body" '{body: $body}' | \
-            gh api --method POST \
-              "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
-              --input - > /dev/null
+          Included PRs:
+
+          | Pull request | Pinned head commit |
+          | --- | --- |
+          $pr_rows
+
+          TestFlight upload and external review are separate steps. Follow the [workflow run](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) for distribution status."
+
+          failed=0
+          while IFS= read -r number; do
+            if ! jq -n --arg body "$comment_body" '{body: $body}' | \
+              gh api --method POST \
+                "repos/$GITHUB_REPOSITORY/issues/$number/comments" \
+                --input - > /dev/null; then
+              echo "::error::Could not post the beta release comment on PR #$number."
+              failed=1
+            fi
+          done < <(jq -r '.prs[].number' <<< "$SOURCE_MANIFEST")
+          exit "$failed"
+
+  testflight:
+    needs: [resolve, publish]
+    uses: ./.github/workflows/testflight.yml
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      version: ${{ inputs.version }}
+      build_number: ${{ inputs.build_number }}
+      source_sha: ${{ needs.resolve.outputs.commit_sha }}
+      source_manifest: ${{ needs.resolve.outputs.source_manifest }}
+      what_to_test: ${{ needs.resolve.outputs.what_to_test }}
+    secrets:
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_BUNDLE_ID: ${{ secrets.APPLE_BUNDLE_ID }}
+
+  cleanup:
+    needs: [resolve, publish, notify, testflight]
+    if: ${{ always() && needs.resolve.result == 'success' && github.run_attempt == 1 && github.triggering_actor == github.actor }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout trusted release scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: Scripts/Release
+
+      - name: Delete temporary beta branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.resolve.outputs.commit_sha }}
+          SOURCE_MANIFEST: ${{ needs.resolve.outputs.source_manifest }}
+        run: python3 Scripts/Release/beta-source.py cleanup

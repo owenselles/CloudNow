@@ -49,8 +49,9 @@ channel payloads.
 
 ## GeForce NOW Bluetooth mouse retest
 
-1. Sign and sideload the PR beta IPA. Pair a Bluetooth mouse directly with Apple TV
-   before launching CloudNow. Use it as the only mouse.
+1. Install the PR beta build through [TestFlight Beta](TestFlight.md#beta-release)
+   or sign and sideload the PR beta IPA. Pair a Bluetooth mouse directly with
+   Apple TV before launching CloudNow. Use it as the only mouse.
 2. Start a mouse-compatible GFN game and dismiss the overlay. In a game menu,
    move the pointer, click a control, and scroll a list. Record which actions
    work in the game. Record any tvOS focus movement separately.

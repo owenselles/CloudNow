@@ -12,13 +12,36 @@ on:
         required: true
         type: string
       include_external_testers:
-        description: Include external testers
+        description: Include external Stable testers
         type: boolean
         default: true
       what_to_test:
         description: Optional TestFlight notes for external distribution
         required: false
         type: string
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      build_number:
+        required: true
+        type: string
+      source_sha:
+        required: true
+        type: string
+      source_manifest:
+        required: true
+        type: string
+      what_to_test:
+        required: true
+        type: string
+    secrets:
+      # Signing and upload credentials come from the protected testflight environment.
+      APPLE_TEAM_ID:
+        required: true
+      APPLE_BUNDLE_ID:
+        required: true
 
 run-name: Manual TestFlight release
 
@@ -39,10 +62,13 @@ jobs:
     steps:
       # This must remain the first step, before checkout or any secrets.
       - name: Authorize triggering user
+        id: authorize
         env:
           ACTOR_ID: ${{ github.actor_id }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           REPOSITORY_ID: ${{ github.repository_id }}
+          BETA_SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_MANIFEST: ${{ inputs.source_manifest }}
         run: |
           set -euo pipefail
           case "$GITHUB_ACTOR" in
@@ -59,6 +85,20 @@ jobs:
           test "$GITHUB_EVENT_NAME" = "workflow_dispatch"
           test "$GITHUB_REF" = "refs/heads/main"
           test "$GITHUB_RUN_ATTEMPT" = "1"
+          case "$GITHUB_WORKFLOW_REF" in
+            owenselles/CloudNow/.github/workflows/testflight.yml@refs/heads/main)
+              test -z "$BETA_SOURCE_SHA"
+              test -z "$SOURCE_MANIFEST"
+              source_sha="$GITHUB_SHA"
+              ;;
+            owenselles/CloudNow/.github/workflows/pr-beta-release.yml@refs/heads/main)
+              [[ "$BETA_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+              test -n "$SOURCE_MANIFEST"
+              source_sha="$BETA_SOURCE_SHA"
+              ;;
+            *) echo "::error::Unrecognized TestFlight release workflow."; exit 1 ;;
+          esac
+          echo "source_sha=$source_sha" >> "$GITHUB_OUTPUT"
 
       - name: Validate version and build number
         env:
@@ -69,11 +109,16 @@ jobs:
           [[ "$VERSION" =~ ^[0-9]{1,4}\.[0-9]{1,2}(\.[0-9]{1,2})?$ ]] || exit 1
           [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]{0,3}$ ]] || exit 1
 
-      - name: Checkout selected main commit
+      - name: Checkout selected release commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ steps.authorize.outputs.source_sha }}
           persist-credentials: false
+
+      - name: Verify checked-out release commit
+        env:
+          SOURCE_SHA: ${{ steps.authorize.outputs.source_sha }}
+        run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
 
       - name: Build TestFlight archive without Apple credentials
         env:
@@ -126,6 +171,10 @@ jobs:
           github.event_name == 'workflow_dispatch' &&
           github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
           github.triggering_actor == github.actor &&
+          ((github.workflow_ref == 'owenselles/CloudNow/.github/workflows/testflight.yml@refs/heads/main' &&
+            inputs.source_sha == '' && inputs.source_manifest == '') ||
+           (github.workflow_ref == 'owenselles/CloudNow/.github/workflows/pr-beta-release.yml@refs/heads/main' &&
+            inputs.source_sha != '' && inputs.source_manifest != '')) &&
           ((github.actor == 'owenselles' && github.actor_id == '16057141') ||
            (github.actor == 'aarikmudgal' && github.actor_id == '29233905')) }}
     runs-on: macos-26
@@ -136,6 +185,7 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: read
+      pull-requests: read
     steps:
       - name: Checkout release scripts only
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -143,6 +193,14 @@ jobs:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
           sparse-checkout: Scripts/Release
+
+      - name: Recheck selected PR heads before using credentials
+        if: ${{ github.workflow_ref == 'owenselles/CloudNow/.github/workflows/pr-beta-release.yml@refs/heads/main' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_MANIFEST: ${{ inputs.source_manifest }}
+        run: python3 Scripts/Release/beta-source.py verify
 
       - name: Download this run's archive
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
@@ -184,6 +242,18 @@ jobs:
             [[ "$help" == *"$option"* ]] || { echo "::error::Xcode altool is missing a required upload option."; exit 1; }
           done
 
+      - name: Verify external TestFlight group before upload
+        if: ${{ inputs.include_external_testers || github.workflow_ref == 'owenselles/CloudNow/.github/workflows/pr-beta-release.yml@refs/heads/main' }}
+        env:
+          APPLE_BUNDLE_ID: ${{ secrets.APPLE_BUNDLE_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+          VERSION: ${{ inputs.version }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+          TESTFLIGHT_GROUP: ${{ github.workflow_ref == 'owenselles/CloudNow/.github/workflows/pr-beta-release.yml@refs/heads/main' && 'Beta' || 'Stable' }}
+        run: python3 Scripts/Release/distribute-testflight.py --check-group
+
       - name: Sign and export TestFlight IPA
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -205,7 +275,7 @@ jobs:
         run: bash Scripts/Release/sign-testflight.sh --cleanup
 
       - name: Distribute to external TestFlight testers
-        if: ${{ inputs.include_external_testers }}
+        if: ${{ inputs.include_external_testers || github.workflow_ref == 'owenselles/CloudNow/.github/workflows/pr-beta-release.yml@refs/heads/main' }}
         env:
           APPLE_BUNDLE_ID: ${{ secrets.APPLE_BUNDLE_ID }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
@@ -214,4 +284,5 @@ jobs:
           VERSION: ${{ inputs.version }}
           BUILD_NUMBER: ${{ inputs.build_number }}
           WHAT_TO_TEST: ${{ inputs.what_to_test }}
+          TESTFLIGHT_GROUP: ${{ github.workflow_ref == 'owenselles/CloudNow/.github/workflows/pr-beta-release.yml@refs/heads/main' && 'Beta' || 'Stable' }}
         run: python3 Scripts/Release/distribute-testflight.py

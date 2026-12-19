@@ -39,9 +39,12 @@ not Discord.
 
 ### Option A: TestFlight
 
-Join the public beta without sideloading or Xcode:
+Install CloudNow without sideloading or Xcode through either TestFlight group:
 
-**[Join TestFlight Beta](https://testflight.apple.com/join/hfm795kG)**
+- **[Join Stable](https://testflight.apple.com/join/hfm795kG)** for releases from
+  `main`.
+- **[Join Beta](https://testflight.apple.com/join/UrcQqxhc)** to test selected
+  pull-request changes before they are merged.
 
 ### Option B: Pre-built IPA
 
@@ -172,25 +175,22 @@ not copied between files.
 
 ### Maintain releases
 
-- [Manual TestFlight releases](Documentation/TestFlight.md): protected manual
-  uploads, signing secrets, and setup for release maintainers.
+- [TestFlight releases](Documentation/TestFlight.md): Stable and Beta channels,
+  protected manual uploads, signing secrets, and setup for release maintainers.
 - [Release validation](Documentation/ReleaseValidation.md): automated gates,
   physical Apple TV checks, provider smoke tests, and evidence recording.
 
-For an opt-in beta of an open PR from this repository, open **Actions > Beta
-Release > Run workflow**, select `main`, and enter the PR number (for example,
-`113`). You can also enter its branch name (for example,
-`feat/gfn-session-countdown`) to verify the exact source; branch builds always
-require their associated PR number. The workflow pins the PR's current head
-commit and requires every reported PR check to be successful, including the PR
-`Tests` and `Lint` workflows. It does not rerun those checks. After the gate
-passes, it builds and publishes an unsigned IPA as a GitHub pre-release. Beta
-tags extend the normal release format with the PR identifier, such as
-`v2026.09.26-7267df9-beta.113`. Download, sign, and sideload it as described in
-[Option B](#option-b-pre-built-ipa). If the selected PR moves while the IPA is
-building, run the workflow again after the new PR checks pass. Pre-releases are
-public to everyone who can read this repository; they do not replace the normal
-`main` release. This workflow appears only after it is merged into `main`.
+Maintainers can open **Actions > Beta Release > Run workflow**, select `main`,
+enter one PR number or a comma-separated list (for example, `113,114,115`),
+and supply a TestFlight version and a new build number. The workflow combines
+the pinned PR heads with the selected `main` commit, runs Tests and Lint on
+the combined code, publishes an unsigned GitHub pre-release IPA, and uses the
+protected TestFlight release process to distribute a signed build to the
+external Beta group. The [TestFlight release guide](Documentation/TestFlight.md#beta-release)
+describes PR selection, approval, and distribution. The automatic GitHub IPA
+release after successful tests on `main` continues for stable code.
+GitHub pre-releases are accessible to repository readers. Run the updated
+workflow from `main` after its changes have been merged.
 
 ## Linting
 
