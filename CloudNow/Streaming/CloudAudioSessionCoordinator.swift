@@ -106,11 +106,15 @@ final class CloudAudioSessionCoordinator {
         configurePlayback(.sharedInstance())
     }
 
+    func activatePlayback(_ session: AVAudioSession = .sharedInstance()) throws {
+        try session.setCategory(.playback, mode: .default, options: [])
+        try session.setPreferredIOBufferDuration(0.01)
+        try session.setActive(true)
+    }
+
     private func configurePlayback(_ session: AVAudioSession) -> Bool {
         do {
-            try session.setCategory(.playback, mode: .default, options: [])
-            try session.setPreferredIOBufferDuration(0.01)
-            try session.setActive(true)
+            try activatePlayback(session)
         } catch {
             cloudAudioSessionLog.error(
                 "Playback audio-session configuration failed: \(error, privacy: .private)"

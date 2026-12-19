@@ -346,7 +346,7 @@ final nonisolated class CloudVideoDecoderH265: NSObject, LKRTCVideoDecoder, @unc
     }
 
     /// Converts the Annex-B access unit to a 4-byte-length-prefixed sample buffer.
-    private static func makeSampleBuffer(
+    static func makeSampleBuffer(
         data: Data,
         nalus: [H265AnnexBConverter.NALUnit],
         format: CMVideoFormatDescription

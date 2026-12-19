@@ -757,8 +757,8 @@ struct CloudGamingCapabilitiesTests {
     }
 
     @MainActor
-    @Test("End executes provider work before releasing the lease")
-    func endExecutesProviderAction() async throws {
+    @Test("End and End & Switch execute provider work before releasing the lease", arguments: [false, true])
+    func endExecutesProviderAction(forProviderSwitch: Bool) async throws {
         let coordinator = CloudSessionCoordinator()
         let actions = SessionActionFixture()
         let leaseID = UUID()
@@ -776,7 +776,7 @@ struct CloudGamingCapabilitiesTests {
         )
         _ = try coordinator.attachLocalPeer(for: .geForceNow)
 
-        let didEnd = await coordinator.endServerSessionUsingProvider(lease)
+        let didEnd = await coordinator.endServerSessionUsingProvider(lease, forProviderSwitch: forProviderSwitch)
 
         #expect(didEnd)
         #expect(actions.endCount == 1)

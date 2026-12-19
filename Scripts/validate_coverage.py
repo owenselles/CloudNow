@@ -16,6 +16,7 @@ from typing import Any
 
 REQUIRED_SOURCE_PATHS = (
     "CloudNow/Services/CloudGamingCapabilities.swift",
+    "CloudNow/Boosteroid/BoosteroidCapabilityAdapter.swift",
     "CloudNow/GFN/GFNCapabilityAdapter.swift",
     "CloudNow/Xbox/XboxCapabilityAdapter.swift",
 )

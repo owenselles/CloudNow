@@ -10,11 +10,12 @@ and installation options in the [main README](../README.md).
 
 ## First launch and sign-in
 
-1. Open CloudNow and choose **GeForce NOW** or **Xbox Cloud Gaming**.
-2. Follow the QR code and PIN instructions shown for that provider. Complete
-   authorization on another device.
+1. Open CloudNow and choose **GeForce NOW**, **Xbox Cloud Gaming**, or **Boosteroid**.
+2. Follow the sign-in instructions for your provider. Enter a PIN if prompted.
 3. Return to Apple TV. CloudNow opens the selected provider when authorization
    finishes.
+
+Selecting **Boosteroid** opens its QR sign-in flow when you have no saved account. Scan the code on the TV to authorize on your phone. [Boosteroid account and library](Boosteroid.md#from-the-chooser-to-a-game)
 
 The selected provider is remembered. GeForce NOW and Xbox credentials,
 preferences, catalogs, favorites, and history are stored separately. Signing
@@ -34,6 +35,7 @@ tabs:
 |---|---|---|
 | GeForce NOW | Home, Library, Store, Settings | Open recent and favorite games, browse the linked cloud library, find catalog titles, or change GFN preferences. |
 | Xbox Cloud Gaming | Home, Library, Browse, Settings | Open recent and favorite games, view confirmed playable routes, browse the validated catalog, or change Xbox preferences. |
+| Boosteroid | Library, Settings | Browse installed games and manage the Boosteroid account. |
 
 With a controller, LB and RB move through the provider menu and top-level tabs.
 When a stream is active, those buttons are passed to the game instead of moving
