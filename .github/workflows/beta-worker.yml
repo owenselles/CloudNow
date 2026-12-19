@@ -140,12 +140,14 @@ jobs:
 
       - name: Build unsigned TestFlight archive
         env:
-          TEAM_ID: QJBAS8766Q
-          BUNDLE_ID: com.owenselles.CloudNow2
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          BUNDLE_ID: ${{ secrets.APPLE_BUNDLE_ID }}
           VERSION: ${{ inputs.version }}
           BUILD_NUMBER: ${{ inputs.build_number }}
         run: |
           set -euo pipefail
+          [[ "$TEAM_ID" =~ ^[A-Z0-9]{10}$ ]] || { echo "::error::Set the APPLE_TEAM_ID repository secret."; exit 1; }
+          [[ "$BUNDLE_ID" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]] || { echo "::error::Set the APPLE_BUNDLE_ID repository secret."; exit 1; }
           xcodebuild -resolvePackageDependencies \
             -project CloudNow.xcodeproj -scheme CloudNow \
             -clonedSourcePackagesDirPath "$RUNNER_TEMP/packages" \

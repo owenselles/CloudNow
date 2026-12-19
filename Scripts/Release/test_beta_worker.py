@@ -55,6 +55,19 @@ def artifact_record():
 
 
 class WorkerIdentityTests(unittest.TestCase):
+    def test_archive_build_and_publication_use_configured_app_identifiers(self):
+        workflows = Path(__file__).resolve().parents[2] / ".github" / "workflows"
+        build = (workflows / "beta-worker.yml").read_text(encoding="utf-8")
+        coordinator = (workflows / "pr-beta-release.yml").read_text(encoding="utf-8")
+        self.assertIn("TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}", build)
+        self.assertIn("BUNDLE_ID: ${{ secrets.APPLE_BUNDLE_ID }}", build)
+        self.assertIn('PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" DEVELOPMENT_TEAM="$TEAM_ID"', build)
+        self.assertIn("BUNDLE_ID: ${{ secrets.APPLE_BUNDLE_ID }}", coordinator)
+        self.assertIn('--bundle-id "$BUNDLE_ID"', coordinator)
+        for workflow in (build, coordinator):
+            self.assertNotIn("QJBAS8766Q", workflow)
+            self.assertNotIn("com.owenselles.CloudNow2", workflow)
+
     def test_exact_run_identity_required(self):
         worker.validate_run(run_record(), RUN, WORKFLOW, BRANCH, SOURCE)
         for field, invalid in (("head_sha", BASE), ("head_branch", "main"), ("workflow_id", 1),

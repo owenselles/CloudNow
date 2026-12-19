@@ -80,8 +80,9 @@ jobs:
           APPLE_BUNDLE_ID: ${{ secrets.APPLE_BUNDLE_ID }}
         run: |
           set -euo pipefail
-          if [[ "$APPLE_TEAM_ID" != "QJBAS8766Q" || "$APPLE_BUNDLE_ID" != "com.owenselles.CloudNow2" ]]; then
-            echo "::error::The configured TestFlight app identifiers must match the public CloudNow project identifiers for Beta release."
+          if [[ ! "$APPLE_TEAM_ID" =~ ^[A-Z0-9]{10}$ ||
+                ! "$APPLE_BUNDLE_ID" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]]; then
+            echo "::error::Configure valid APPLE_TEAM_ID and APPLE_BUNDLE_ID repository secrets for Beta release."
             exit 1
           fi
 
@@ -285,6 +286,7 @@ jobs:
       - name: Package the same validated archive as an unsigned IPA
         env:
           ARCHIVE_SHA256: ${{ needs.worker.outputs.archive_sha256 }}
+          BUNDLE_ID: ${{ secrets.APPLE_BUNDLE_ID }}
           VERSION: ${{ inputs.version }}
           BUILD_NUMBER: ${{ inputs.build_number }}
         run: |
@@ -293,7 +295,7 @@ jobs:
           python3 Scripts/Release/testflight_archive.py extract \
             --archive "$directory/CloudNow.xcarchive.tar.gz" \
             --sha256 "$ARCHIVE_SHA256" --destination "$directory/extracted" \
-            --bundle-id com.owenselles.CloudNow2 --version "$VERSION" --build-number "$BUILD_NUMBER"
+            --bundle-id "$BUNDLE_ID" --version "$VERSION" --build-number "$BUILD_NUMBER"
           mkdir "$directory/Payload"
           mv "$directory/extracted/CloudNow.xcarchive/Products/Applications/CloudNow.app" "$directory/Payload/"
           cd "$directory"

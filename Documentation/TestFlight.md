@@ -237,7 +237,9 @@ The Beta coordinator and worker disable GitHub Actions cache access using
 GitHub enforces this policy when issuing each job's cache token. The worker's
 read-only token and separate branch and run scope isolate candidate execution
 from the coordinator's dispatch, publication, and signing permissions. The
-worker uses the public app bundle and team identifiers for the unsigned build.
+worker uses the configured app bundle and team identifiers from repository
+secrets for the unsigned build. The coordinator and signing runner validate the
+same configured bundle identifier.
 The signing runner receives Apple credentials only in the protected release job.
 
 The gate compares the candidate findings against the baseline. A newly
