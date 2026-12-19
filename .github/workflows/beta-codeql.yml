@@ -13,6 +13,7 @@ on:
         type: string
 
 permissions: {}
+cache-mode: none
 
 jobs:
   scan:
@@ -27,6 +28,14 @@ jobs:
       LC_ALL: en_US.UTF-8
       TZ: UTC
     steps:
+      - name: Verify cache isolation
+        run: |
+          set -euo pipefail
+          if [[ "${ACTIONS_CACHE_MODE:-}" != "none" ]]; then
+            echo "::error::Beta scans require GitHub Actions cache access to be disabled."
+            exit 1
+          fi
+
       - name: Checkout trusted scanner
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

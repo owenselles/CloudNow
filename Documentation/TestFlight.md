@@ -222,6 +222,12 @@ budget. The baseline scan, candidate scan, Tests, Lint, and normal unsigned IPA
 archive build run as independent jobs scheduled in parallel. Publication waits
 for all jobs and the comparison gate to succeed.
 
+The Beta Release workflow disables GitHub Actions cache access using
+`cache-mode: none`. The restriction also applies to every reusable workflow it
+calls, and the dedicated scan verifies its effective cache mode before checking
+out candidate code. This prevents a fork contribution from poisoning caches used
+by other releases.
+
 The gate compares the candidate findings against the baseline. A newly
 introduced finding with high or critical security severity, or one reported at
 error level, blocks GitHub pre-release publication and TestFlight distribution.

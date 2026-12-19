@@ -27,6 +27,7 @@ on:
 run-name: "Beta release for PRs ${{ inputs.pr_numbers }}"
 
 permissions: {}
+cache-mode: none
 
 jobs:
   resolve:
@@ -51,6 +52,10 @@ jobs:
           REPOSITORY_ID: ${{ github.repository_id }}
         run: |
           set -euo pipefail
+          if [[ "${ACTIONS_CACHE_MODE:-}" != "none" ]]; then
+            echo "::error::Beta releases require GitHub Actions cache access to be disabled."
+            exit 1
+          fi
           case "$GITHUB_ACTOR:$ACTOR_ID" in
             owenselles:16057141|aarikmudgal:29233905) ;;
             *) echo "::error::Only owenselles and aarikmudgal may release beta builds."; exit 1 ;;
