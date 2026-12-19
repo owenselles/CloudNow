@@ -1,0 +1,246 @@
+name: Beta worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      parent_run_id:
+        description: Beta coordinator run ID
+        required: true
+        type: string
+      base_sha:
+        description: Pinned main commit used to construct the candidate
+        required: true
+        type: string
+      source_sha:
+        description: Expected candidate commit of the temporary branch
+        required: true
+        type: string
+      version:
+        description: TestFlight version
+        required: true
+        type: string
+      build_number:
+        description: TestFlight build number
+        required: true
+        type: string
+
+run-name: "Beta worker for run ${{ inputs.parent_run_id }}"
+
+permissions: {}
+cache-mode: none
+
+jobs:
+  authorize:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Authorize coordinator dispatch
+        env:
+          ACTOR_ID: ${{ github.actor_id }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          REPOSITORY_ID: ${{ github.repository_id }}
+          PARENT_RUN_ID: ${{ inputs.parent_run_id }}
+          BASE_SHA: ${{ inputs.base_sha }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          VERSION: ${{ inputs.version }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_ACTOR:$ACTOR_ID" != 'github-actions[bot]:41898282' ]] ||
+             [[ "$TRIGGERING_ACTOR" != "$GITHUB_ACTOR" ]]; then
+            echo "::error::Only the Beta coordinator may dispatch the worker."
+            exit 1
+          fi
+          test "$GITHUB_REPOSITORY" = "owenselles/CloudNow"
+          test "$REPOSITORY_ID" = "1207891965"
+          test "$GITHUB_EVENT_NAME" = "workflow_dispatch"
+          test "$GITHUB_RUN_ATTEMPT" = "1"
+          [[ "$PARENT_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_REF" = "refs/heads/feat/beta-$PARENT_RUN_ID"
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/beta-worker.yml@$GITHUB_REF"
+          test "$GITHUB_SHA" = "$SOURCE_SHA"
+          [[ "$VERSION" =~ ^[0-9]{1,4}\.[0-9]{1,2}(\.[0-9]{1,2})?$ ]]
+          [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]{0,3}(\.(0|[1-9][0-9]?)){0,2}$ ]]
+
+      - name: Checkout pinned candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify candidate ancestry and release infrastructure
+        env:
+          BASE_SHA: ${{ inputs.base_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if ! git merge-base --is-ancestor "$BASE_SHA" "$GITHUB_SHA"; then
+            echo "::error::The worker candidate does not descend from the pinned main commit."
+            exit 1
+          fi
+          if ! git diff --quiet --no-ext-diff --no-renames "$BASE_SHA" "$GITHUB_SHA" -- \
+            .github/workflows .github/actions Scripts/Release \
+            .gitattributes .gitmodules .lfsconfig \
+            ':(glob)**/.gitattributes' ':(glob)**/.gitmodules' ':(glob)**/.lfsconfig'; then
+            echo "::error::The worker candidate changes trusted release infrastructure."
+            exit 1
+          fi
+
+  tests:
+    needs: authorize
+    uses: ./.github/workflows/tests.yml
+    permissions:
+      contents: read
+
+  lint:
+    needs: authorize
+    uses: ./.github/workflows/lint.yml
+    permissions:
+      contents: read
+
+  scan:
+    needs: authorize
+    uses: ./.github/workflows/beta-codeql.yml
+    permissions:
+      contents: read
+    with:
+      report_name: cloudnow-beta-worker-scan
+
+  build:
+    needs: authorize
+    runs-on: macos-26
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    outputs:
+      artifact_id: ${{ steps.archive.outputs.artifact-id }}
+      artifact_digest: ${{ steps.archive.outputs.artifact-digest }}
+      archive_sha256: ${{ steps.digest.outputs.sha256 }}
+    env:
+      CLOUDNOW_DISABLE_LIVE_SERVICES: "1"
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
+      TZ: UTC
+    steps:
+      - name: Checkout pinned candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Verify checked-out commit
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Build unsigned TestFlight archive
+        env:
+          TEAM_ID: QJBAS8766Q
+          BUNDLE_ID: com.owenselles.CloudNow2
+          VERSION: ${{ inputs.version }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+        run: |
+          set -euo pipefail
+          xcodebuild -resolvePackageDependencies \
+            -project CloudNow.xcodeproj -scheme CloudNow \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/packages" \
+            -onlyUsePackageVersionsFromResolvedFile
+          xcodebuild archive \
+            -project CloudNow.xcodeproj -scheme CloudNow -configuration Release \
+            -destination 'generic/platform=tvOS' \
+            -archivePath "$RUNNER_TEMP/CloudNow.xcarchive" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/packages" \
+            -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile \
+            PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" DEVELOPMENT_TEAM="$TEAM_ID" \
+            MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO
+          info="$RUNNER_TEMP/CloudNow.xcarchive/Products/Applications/CloudNow.app/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$info")" = "$BUNDLE_ID"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info")" = "$VERSION"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info")" = "$BUILD_NUMBER"
+          COPYFILE_DISABLE=1 tar -czf "$RUNNER_TEMP/CloudNow.xcarchive.tar.gz" \
+            -C "$RUNNER_TEMP" CloudNow.xcarchive
+
+      - name: Record archive digest
+        id: digest
+        run: |
+          set -euo pipefail
+          echo "sha256=$(shasum -a 256 "$RUNNER_TEMP/CloudNow.xcarchive.tar.gz" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+
+      - name: Transfer archive
+        id: archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: cloudnow-beta-worker-archive
+          path: ${{ runner.temp }}/CloudNow.xcarchive.tar.gz
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+  handoff:
+    needs: [authorize, tests, lint, scan, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - name: Record worker handoff manifest
+        env:
+          PARENT_RUN_ID: ${{ inputs.parent_run_id }}
+          BASE_SHA: ${{ inputs.base_sha }}
+          VERSION: ${{ inputs.version }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+          ARCHIVE_ID: ${{ needs.build.outputs.artifact_id }}
+          ARCHIVE_DIGEST: ${{ needs.build.outputs.artifact_digest }}
+          ARCHIVE_SHA256: ${{ needs.build.outputs.archive_sha256 }}
+          SCAN_ID: ${{ needs.scan.outputs.artifact_id }}
+          SCAN_DIGEST: ${{ needs.scan.outputs.artifact_digest }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          e = os.environ
+          for name in ("PARENT_RUN_ID", "GITHUB_RUN_ID", "ARCHIVE_ID", "SCAN_ID"):
+              if not re.fullmatch(r"[1-9][0-9]*", e[name]):
+                  raise SystemExit(f"Invalid worker handoff field: {name}")
+          for name in ("ARCHIVE_DIGEST", "ARCHIVE_SHA256", "SCAN_DIGEST"):
+              if not re.fullmatch(r"[0-9a-f]{64}", e[name]):
+                  raise SystemExit(f"Invalid worker handoff digest: {name}")
+          if e["ARCHIVE_ID"] == e["SCAN_ID"]:
+              raise SystemExit("Archive and scan artifact IDs must differ")
+          manifest = {
+              "parent_run_id": e["PARENT_RUN_ID"],
+              "worker_run_id": e["GITHUB_RUN_ID"],
+              "base_sha": e["BASE_SHA"],
+              "source_sha": e["GITHUB_SHA"],
+              "version": e["VERSION"],
+              "build_number": e["BUILD_NUMBER"],
+              "archive": {
+                  "artifact_id": e["ARCHIVE_ID"],
+                  "artifact_digest": e["ARCHIVE_DIGEST"],
+                  "archive_sha256": e["ARCHIVE_SHA256"],
+              },
+              "scan": {
+                  "artifact_id": e["SCAN_ID"],
+                  "artifact_digest": e["SCAN_DIGEST"],
+              },
+          }
+          destination = Path(e["RUNNER_TEMP"]) / "manifest.json"
+          destination.write_text(json.dumps(manifest, separators=(",", ":")) + "\n", encoding="utf-8")
+          PY
+
+      - name: Transfer worker handoff manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: cloudnow-beta-worker-manifest
+          path: ${{ runner.temp }}/manifest.json
+          retention-days: 7
+          if-no-files-found: error

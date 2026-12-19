@@ -33,6 +33,12 @@ on:
       source_manifest:
         required: true
         type: string
+      archive_id:
+        required: true
+        type: string
+      archive_sha256:
+        required: true
+        type: string
       what_to_test:
         required: true
         type: string
@@ -46,19 +52,17 @@ on:
 run-name: Manual TestFlight release
 
 permissions: {}
+cache-mode: none
 
 env:
   DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
 
 jobs:
-  build:
-    runs-on: macos-26
-    timeout-minutes: 120
-    permissions:
-      contents: read
+  authorize:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
-      artifact_id: ${{ steps.archive.outputs.artifact-id }}
-      archive_sha256: ${{ steps.digest.outputs.sha256 }}
+      mode: ${{ steps.authorize.outputs.mode }}
     steps:
       # This must remain the first step, before checkout or any secrets.
       - name: Authorize triggering user
@@ -69,6 +73,8 @@ jobs:
           REPOSITORY_ID: ${{ github.repository_id }}
           BETA_SOURCE_SHA: ${{ inputs.source_sha }}
           SOURCE_MANIFEST: ${{ inputs.source_manifest }}
+          BETA_ARCHIVE_ID: ${{ inputs.archive_id }}
+          BETA_ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}
         run: |
           set -euo pipefail
           case "$GITHUB_ACTOR" in
@@ -89,16 +95,20 @@ jobs:
             owenselles/CloudNow/.github/workflows/testflight.yml@refs/heads/main)
               test -z "$BETA_SOURCE_SHA"
               test -z "$SOURCE_MANIFEST"
-              source_sha="$GITHUB_SHA"
+              test -z "$BETA_ARCHIVE_ID"
+              test -z "$BETA_ARCHIVE_SHA256"
+              mode=stable
               ;;
             owenselles/CloudNow/.github/workflows/pr-beta-release.yml@refs/heads/main)
               [[ "$BETA_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
               test -n "$SOURCE_MANIFEST"
-              source_sha="$BETA_SOURCE_SHA"
+              [[ "$BETA_ARCHIVE_ID" =~ ^[1-9][0-9]*$ ]] || exit 1
+              [[ "$BETA_ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]] || exit 1
+              mode=beta
               ;;
             *) echo "::error::Unrecognized TestFlight release workflow."; exit 1 ;;
           esac
-          echo "source_sha=$source_sha" >> "$GITHUB_OUTPUT"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
 
       - name: Validate version and build number
         env:
@@ -112,16 +122,25 @@ jobs:
             exit 1
           fi
 
+  build:
+    needs: authorize
+    if: ${{ needs.authorize.outputs.mode == 'stable' }}
+    runs-on: macos-26
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    outputs:
+      artifact_id: ${{ steps.archive.outputs.artifact-id }}
+      archive_sha256: ${{ steps.digest.outputs.sha256 }}
+    steps:
       - name: Checkout selected release commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ steps.authorize.outputs.source_sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Verify checked-out release commit
-        env:
-          SOURCE_SHA: ${{ steps.authorize.outputs.source_sha }}
-        run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 
       - name: Build TestFlight archive without Apple credentials
         env:
@@ -146,12 +165,9 @@ jobs:
             PRODUCT_BUNDLE_IDENTIFIER="$APPLE_BUNDLE_ID" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
             MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO
-          archived_build_number="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' \
-            "$RUNNER_TEMP/CloudNow.xcarchive/Products/Applications/CloudNow.app/Info.plist")"
-          if [[ "$archived_build_number" != "$BUILD_NUMBER" ]]; then
-            echo "::error::The archived build number differs from the requested TestFlight build number."
-            exit 1
-          fi
+          python3 Scripts/Release/testflight_archive.py validate-app \
+            --app "$RUNNER_TEMP/CloudNow.xcarchive/Products/Applications/CloudNow.app" \
+            --bundle-id "$APPLE_BUNDLE_ID" --version "$VERSION" --build-number "$BUILD_NUMBER"
           COPYFILE_DISABLE=1 tar -czf "$RUNNER_TEMP/CloudNow.xcarchive.tar.gz" \
             -C "$RUNNER_TEMP" CloudNow.xcarchive
 
@@ -172,18 +188,23 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: build
+    needs: [authorize, build]
     # Repeat the guard here: rerunning only this job must not reuse authorization.
     if: >-
-      ${{ github.repository == 'owenselles/CloudNow' &&
+      ${{ always() && !cancelled() && needs.authorize.result == 'success' &&
+          github.repository == 'owenselles/CloudNow' &&
           github.repository_id == '1207891965' &&
           github.event_name == 'workflow_dispatch' &&
           github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
           github.triggering_actor == github.actor &&
           ((github.workflow_ref == 'owenselles/CloudNow/.github/workflows/testflight.yml@refs/heads/main' &&
-            inputs.source_sha == '' && inputs.source_manifest == '') ||
+            needs.authorize.outputs.mode == 'stable' && needs.build.result == 'success' &&
+            inputs.source_sha == '' && inputs.source_manifest == '' &&
+            inputs.archive_id == '' && inputs.archive_sha256 == '') ||
            (github.workflow_ref == 'owenselles/CloudNow/.github/workflows/pr-beta-release.yml@refs/heads/main' &&
-            inputs.source_sha != '' && inputs.source_manifest != '')) &&
+            needs.authorize.outputs.mode == 'beta' && needs.build.result == 'skipped' &&
+            inputs.source_sha != '' && inputs.source_manifest != '' &&
+            inputs.archive_id != '' && inputs.archive_sha256 != '')) &&
           ((github.actor == 'owenselles' && github.actor_id == '16057141') ||
            (github.actor == 'aarikmudgal' && github.actor_id == '29233905')) }}
     runs-on: macos-26
@@ -214,34 +235,22 @@ jobs:
       - name: Download this run's archive
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          artifact-ids: ${{ needs.authorize.outputs.mode == 'beta' && inputs.archive_id || needs.build.outputs.artifact_id }}
           path: ${{ runner.temp }}/testflight
           merge-multiple: true
 
       - name: Verify and extract archive before loading secrets
         env:
-          ARCHIVE_SHA256: ${{ needs.build.outputs.archive_sha256 }}
+          ARCHIVE_SHA256: ${{ needs.authorize.outputs.mode == 'beta' && inputs.archive_sha256 || needs.build.outputs.archive_sha256 }}
+          APPLE_BUNDLE_ID: ${{ secrets.APPLE_BUNDLE_ID }}
+          VERSION: ${{ inputs.version }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import hashlib
-          import os
-          from pathlib import Path
-          import tarfile
-
-          directory = Path(os.environ["RUNNER_TEMP"]) / "testflight"
-          path = directory / "CloudNow.xcarchive.tar.gz"
-          digest = hashlib.sha256()
-          with path.open("rb") as archive:
-              for block in iter(lambda: archive.read(1024 * 1024), b""):
-                  digest.update(block)
-          if digest.hexdigest() != os.environ["ARCHIVE_SHA256"]:
-              raise SystemExit("Archive digest mismatch")
-          with tarfile.open(path, "r:gz") as archive:
-              if any(member.name.split("/")[0] != "CloudNow.xcarchive" for member in archive):
-                  raise SystemExit("Unexpected archive path")
-              archive.extractall(directory, filter="data")
-          PY
+          python3 Scripts/Release/testflight_archive.py extract \
+            --archive "$RUNNER_TEMP/testflight/CloudNow.xcarchive.tar.gz" \
+            --sha256 "$ARCHIVE_SHA256" --destination "$RUNNER_TEMP/testflight" \
+            --bundle-id "$APPLE_BUNDLE_ID" --version "$VERSION" --build-number "$BUILD_NUMBER"
 
       - name: Verify Xcode upload tool before loading secrets
         run: |
@@ -267,6 +276,7 @@ jobs:
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_BUNDLE_ID: ${{ secrets.APPLE_BUNDLE_ID }}
+          VERSION: ${{ inputs.version }}
           BUILD_NUMBER: ${{ inputs.build_number }}
           APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}

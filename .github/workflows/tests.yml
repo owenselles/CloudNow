@@ -6,11 +6,6 @@ on:
   push:
     branches: ["**"]
   workflow_call:
-    inputs:
-      source_sha:
-        description: Exact combined beta commit to test
-        required: true
-        type: string
 
 permissions:
   contents: read
@@ -26,16 +21,13 @@ jobs:
       LC_ALL: en_US.UTF-8
       TZ: UTC
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.source_sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Verify combined beta commit
-        if: ${{ inputs.source_sha != '' }}
-        env:
-          SOURCE_SHA: ${{ inputs.source_sha }}
-        run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+      - name: Verify checked-out commit
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 
       - name: Test release automation
         run: python3 -m unittest discover -s Scripts/Release -p 'test_*.py'
@@ -67,7 +59,7 @@ jobs:
 
       - name: Upload compact coverage
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: cloudnow-coverage-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -78,7 +70,7 @@ jobs:
 
       - name: Upload failed test result
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: cloudnow-xcresult-${{ github.run_id }}-${{ github.run_attempt }}
           path: TestArtifacts/**/*.xcresult

@@ -6,11 +6,6 @@ on:
   push:
     branches: [main]
   workflow_call:
-    inputs:
-      source_sha:
-        description: Exact combined beta commit to lint
-        required: true
-        type: string
 
 permissions:
   contents: read
@@ -20,16 +15,13 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.source_sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Verify combined beta commit
-        if: ${{ inputs.source_sha != '' }}
-        env:
-          SOURCE_SHA: ${{ inputs.source_sha }}
-        run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+      - name: Verify checked-out commit
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 
       - name: Install SwiftFormat 0.62.1
         run: |

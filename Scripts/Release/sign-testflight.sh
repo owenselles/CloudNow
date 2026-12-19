@@ -24,6 +24,11 @@ if [[ "${1:-}" == "--cleanup" ]]; then
     exit 0
 fi
 
+archive="$RUNNER_TEMP/testflight/CloudNow.xcarchive"
+python3 "$(dirname "$0")/testflight_archive.py" validate-app \
+    --app "$archive/Products/Applications/CloudNow.app" \
+    --bundle-id "$APPLE_BUNDLE_ID" --version "$VERSION" --build-number "$BUILD_NUMBER"
+
 mkdir -p "$signing_dir"
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -92,7 +97,6 @@ test ! -e "$profiles_dir/$profile_id.mobileprovision"
 touch "$signing_dir/profile.installed"
 cp "$signing_dir/profile.mobileprovision" "$profiles_dir/$profile_id.mobileprovision"
 
-archive="$RUNNER_TEMP/testflight/CloudNow.xcarchive"
 # Seed the unsigned archive's app signature so Xcode can carry its entitlement into export.
 codesign --force --sign - --generate-entitlement-der \
     --entitlements "$(dirname "$0")/CloudNowProfiles.entitlements" \
@@ -104,6 +108,8 @@ xcodebuild -exportArchive \
 
 ditto -x -k "$RUNNER_TEMP/testflight-export/CloudNow.ipa" "$signing_dir/exported"
 app="$signing_dir/exported/Payload/CloudNow.app"
+python3 "$(dirname "$0")/testflight_archive.py" validate-app \
+    --app "$app" --bundle-id "$APPLE_BUNDLE_ID" --version "$VERSION" --build-number "$BUILD_NUMBER"
 codesign --verify --deep --strict "$app"
 codesign --display --entitlements - --xml "$app" > "$signing_dir/signed-entitlements.plist"
 python3 - <<'PY'
@@ -112,9 +118,6 @@ import pathlib
 import plistlib
 
 directory = pathlib.Path(os.environ["RUNNER_TEMP"]) / "testflight-signing"
-info = plistlib.loads((directory / "exported/Payload/CloudNow.app/Info.plist").read_bytes())
-if info.get("CFBundleVersion") != os.environ["BUILD_NUMBER"]:
-    raise SystemExit("The exported build number differs from the requested TestFlight build number")
 path = directory / "signed-entitlements.plist"
 entitlements = plistlib.loads(path.read_bytes())
 team, bundle = os.environ["APPLE_TEAM_ID"], os.environ["APPLE_BUNDLE_ID"]
