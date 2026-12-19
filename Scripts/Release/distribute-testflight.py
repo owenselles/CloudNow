@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Assign an uploaded build to CloudNow's external TestFlight group."""
 
+import argparse
 import base64
 import json
 import os
@@ -15,7 +16,7 @@ from urllib.request import Request, urlopen
 
 
 API_ROOT = "https://api.appstoreconnect.apple.com/v1"
-EXTERNAL_GROUP_NAME = "Testers"
+EXTERNAL_GROUP_NAMES = {"Beta", "Stable"}
 POLL_SECONDS = 60
 MAX_WAIT_SECONDS = 5 * 60 * 60
 
@@ -210,16 +211,16 @@ def find_build(client, app_id, version, build_number, deadline):
     raise ReleaseError("Timed out waiting for Apple to finish processing this build.")
 
 
-def find_external_group(client, app_id):
+def find_external_group(client, app_id, group_name):
     groups = client.list_resources(
         f"/apps/{app_id}/betaGroups",
         [("fields[betaGroups]", "name,isInternalGroup"), ("limit", "200")],
     )
     group = unique_resource(
         groups,
-        lambda item: item.get("attributes", {}).get("name") == EXTERNAL_GROUP_NAME
+        lambda item: item.get("attributes", {}).get("name") == group_name
         and item.get("attributes", {}).get("isInternalGroup") is False,
-        f'external beta group named "{EXTERNAL_GROUP_NAME}"',
+        f'external beta group named "{group_name}"',
     )
     return group["id"]
 
@@ -269,20 +270,20 @@ def set_what_to_test(client, build_id, locale, notes):
     print("Updated the TestFlight What to Test notes.")
 
 
-def add_group_access(client, build_id, group_id):
+def add_group_access(client, build_id, group_id, group_name):
     builds = client.list_resources(
         f"/betaGroups/{group_id}/relationships/builds",
         [("limit", "200")],
     )
     if any(build.get("id") == build_id for build in builds):
-        print(f'Build is already assigned to the "{EXTERNAL_GROUP_NAME}" group.')
+        print(f'Build is already assigned to the "{group_name}" group.')
         return
     client.request(
         "POST",
         f"/betaGroups/{group_id}/relationships/builds",
         {"data": [{"type": "builds", "id": build_id}]},
     )
-    print(f'Assigned build to the "{EXTERNAL_GROUP_NAME}" external group.')
+    print(f'Assigned build to the "{group_name}" external group.')
 
 
 def list_review_submissions(client, build_id):
@@ -322,7 +323,7 @@ def submit_for_review(client, build_id):
     return unique_resource(submissions, lambda _: True, "beta review submission")
 
 
-def wait_for_approval(client, build_id, deadline):
+def wait_for_approval(client, build_id, deadline, group_name):
     last_state = None
     while time.monotonic() < deadline:
         submissions = list_review_submissions(client, build_id)
@@ -339,7 +340,8 @@ def wait_for_approval(client, build_id, deadline):
                 raise ReleaseError("Apple rejected the build for external TestFlight testing.")
         time.sleep(min(POLL_SECONDS, max(1, deadline - time.monotonic())))
     raise ReleaseError(
-        "Apple beta review is still pending. The build is assigned to Testers; automatic notifications are enabled for external testers."
+        f'Apple beta review is still pending. The build is assigned to "{group_name}"; '
+        "automatic notifications are enabled for external testers."
     )
 
 
@@ -371,15 +373,18 @@ def required_env(name):
     return value
 
 
-def main():
+def main(check_group_only=False):
     key_id = required_env("ASC_KEY_ID")
     issuer_id = required_env("ASC_ISSUER_ID")
     private_key = required_env("ASC_PRIVATE_KEY")
     bundle_id = required_env("APPLE_BUNDLE_ID")
     version = required_env("VERSION")
     build_number = required_env("BUILD_NUMBER")
+    group_name = required_env("TESTFLIGHT_GROUP")
     notes = os.environ.pop("WHAT_TO_TEST", "")
 
+    if group_name not in EXTERNAL_GROUP_NAMES:
+        raise ReleaseError('TESTFLIGHT_GROUP must be "Beta" or "Stable".')
     if not re.fullmatch(r"[A-Z0-9]{10}", key_id):
         raise ReleaseError("ASC_KEY_ID must be a 10-character App Store Connect key ID.")
     if not re.fullmatch(r"[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}", issuer_id):
@@ -396,20 +401,23 @@ def main():
     deadline = time.monotonic() + MAX_WAIT_SECONDS
     try:
         app_id, locale = find_app(client, bundle_id)
+        group_id = find_external_group(client, app_id, group_name)
+        if check_group_only:
+            print(f'Found the "{group_name}" external TestFlight group.')
+            return
         build = find_build(client, app_id, version, build_number, deadline)
         build_id = build["id"]
-        group_id = find_external_group(client, app_id)
         set_what_to_test(client, build_id, locale, notes)
         enable_automatic_tester_notifications(client, build_id)
-        add_group_access(client, build_id, group_id)
+        add_group_access(client, build_id, group_id, group_name)
         submission = submit_for_review(client, build_id)
         state = submission.get("attributes", {}).get("betaReviewState")
         if state != "APPROVED":
             print("Build submitted for Apple TestFlight beta review.")
-            wait_for_approval(client, build_id, deadline)
+            wait_for_approval(client, build_id, deadline, group_name)
         summary = (
             f"Build {version} ({build_number}) was approved for external TestFlight testing and "
-            f"automatic notifications are enabled for eligible testers in the {EXTERNAL_GROUP_NAME} group.\n"
+            f"automatic notifications are enabled for eligible testers in the {group_name} group.\n"
         )
         summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary_path:
@@ -420,8 +428,11 @@ def main():
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check-group", action="store_true", help="Verify the configured external group before uploading.")
+    args = parser.parse_args()
     try:
-        main()
+        main(check_group_only=args.check_group)
     except ReleaseError as error:
         print(f"::error::{error}")
         raise SystemExit(1) from None

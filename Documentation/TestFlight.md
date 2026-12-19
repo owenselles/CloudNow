@@ -1,9 +1,16 @@
-# Manual TestFlight releases
+# TestFlight releases
 
-`Release to TestFlight` is a separate, manual workflow. `Build and Release IPA`
-continues automatically after successful tests on `main`, with its existing
-sideload identity. No existing IPA is reused: TestFlight builds independently as
-the app identified by the configured bundle and team secrets.
+CloudNow has two external TestFlight groups. [Stable](https://testflight.apple.com/join/hfm795kG)
+receives releases from `main`. [Beta](https://testflight.apple.com/join/UrcQqxhc)
+receives builds combining selected open pull requests for testing before merge.
+Both groups use the same protected TestFlight signing and upload process.
+
+`Build and Release IPA` runs automatically after successful tests on `main`
+and creates the stable GitHub IPA with its existing sideload identity.
+`Release to TestFlight` is the manual Stable upload workflow. `Beta Release`
+builds an unsigned GitHub pre-release IPA and a signed TestFlight Beta build
+from the same combined source. TestFlight builds independently with the
+configured bundle and team identifiers.
 
 ## Required GitHub setup
 
@@ -53,6 +60,13 @@ No GitHub variables, numeric Apple ID, Apple account password, or
 personal GitHub token are required.
 The Team key must be active with the App Manager role.
 
+In App Store Connect, create external testing groups named exactly **Stable**
+and **Beta**. The workflow assigns each release to the external group for its
+channel. App Store Connect automatically adds processed uploads to any internal
+group with automatic distribution enabled. Disable that setting for your
+internal group if you want to assign its builds manually. Testers enrolled in
+both external groups can access the builds available to either group.
+
 For binary secrets, these local commands copy base64 to the macOS clipboard:
 
 ```bash
@@ -63,39 +77,77 @@ base64 -i /path/to/profile.mobileprovision | pbcopy
 Paste each result into its corresponding environment secret. Paste the `.p8`
 as text. Never commit or upload private signing files as workflow artifacts.
 
-## Release
+## Stable release
 
 1. After merging this workflow, wait for Tests and Lint on the intended `main`
    commit to pass. Complete applicable [release validation](ReleaseValidation.md).
 2. Open **Actions > Release to TestFlight > Run workflow** and select `main`.
 3. Enter the intended version and a new, unused build number after checking
-   App Store Connect. **Include external testers** is checked by default. Clear
-   it to skip external distribution for this run. You can still add the build
+   App Store Connect. **Include external Stable testers** is checked by default.
+   Clear it to skip external distribution for this run. You can still add the build
    to an external group later in App Store Connect. Enter optional **What to
    Test** notes when distributing externally. The notes are visible to testers
    and in the workflow run metadata. No app-specific version or build defaults
    are stored.
 4. Once the unsigned build succeeds, approve its `testflight` environment job.
    Either `owenselles` or `aarikmudgal` can dispatch and self-approve.
-5. After upload, App Store Connect makes the processed build available to
-   internal groups with automatic distribution enabled. With **Include external
-   testers** checked, the workflow also waits for processing, assigns the build
-   to the external **Testers** group, submits it for TestFlight beta review, and
-   waits for Apple's decision. Once Apple approves it, the workflow
-   sends the available-build notification to eligible testers in that group.
-   Apple controls processing and review, so this can take several hours. The
-   workflow waits up to five hours after upload; if review is still pending,
-   the build remains uploaded, assigned, and submitted, but you must notify
-   testers in App Store Connect after approval. If Apple rejects it, inspect the
-   review details in App Store Connect.
+5. With **Include external Stable testers** checked, the workflow distributes
+   the signed build to the external Stable group through the review process below.
 
-   The app-level **Beta App Description** and beta-review contact details must
-   already be configured in App Store Connect. The workflow only sets the
-   optional per-build **What to Test** notes when supplied.
+## Beta release
+
+1. Open **Actions > Beta Release > Run workflow** and select `main`. Either
+   `owenselles` or `aarikmudgal` can dispatch the workflow.
+2. Enter one pull request number or a comma-separated list in the order you want
+   the changes combined, for example `113,114,115`. Every selected PR must be
+   open in this repository, target `main`, and have successful Tests, Lint,
+   CodeQL, and all other reported checks on its current head. Workflow-file
+   changes must be reviewed and merged before they can be used to run a beta.
+   For a single PR, you can also enter its branch name to verify the source.
+3. Enter the TestFlight version and a new build number. Add optional **What to
+   Test** notes describing what testers should focus on. The workflow includes
+   the selected PR links in the generated notes.
+4. The workflow pins the selected `main` commit and each PR's head commit,
+   merges them in the specified order into a temporary candidate branch, and
+   runs Tests and Lint on the combined source. A conflicting merge or a failed
+   check stops the release. Fix the selected PRs before starting a new run.
+5. After the combined checks pass, the workflow publishes one unsigned
+   `CloudNow.ipa` as a GitHub pre-release, with a tag such as
+   `v2026.09.26-7267df9-beta.113.114.115`, and records the selected PRs and
+   commit. Every included PR receives a comment linking to the pre-release.
+   Testers can [sideload the IPA](../README.md#option-b-pre-built-ipa)
+   or wait for the signed TestFlight build.
+6. When the TestFlight archive succeeds, approve the `testflight` environment
+   job. The workflow checks the selected PRs again before signing and uploading
+   the combined build for the external Beta group. If any selected PR changes or
+   closes during the run, start a new run with open PRs whose checks pass. A
+   cleanup job removes the temporary candidate branch at the end of the run.
+7. Testers can [join the Beta group](https://testflight.apple.com/join/UrcQqxhc)
+   and install the single combined build after Apple approves it. Review and
+   merge the original pull requests through the normal PR process.
+
+## External TestFlight distribution
+
+After upload, the workflow waits for processing, assigns the build to its
+external group, submits it for TestFlight beta review, and waits for Apple's
+decision. Once Apple approves it, the workflow sends the available-build
+notification to eligible testers in that group.
+
+Apple controls processing and review, so this can take several hours. The
+workflow waits up to five hours after upload. If review is still pending,
+the build remains uploaded, assigned, and submitted with automatic tester
+notifications enabled. Check its review status in App Store Connect. If Apple
+rejects it, inspect the review details in App Store Connect.
+
+The app-level **Beta App Description** and beta-review contact details must
+already be configured in App Store Connect. The workflow sets per-build
+**What to Test** notes for the selected release.
 
 Re-runs are deliberately rejected, including re-running only the upload job.
 Start a new manual run. If Apple already accepted the previous upload, use a new
-build number. Releases are serialized; avoid queuing several versions at once.
+build number. Stable and Beta use the same App Store Connect app, so choose an
+unused build number across both groups. Releases are serialized; avoid queuing
+several versions at once.
 
 ## Security and maintenance
 
@@ -106,15 +158,15 @@ Environment branch restrictions and required reviewers protect secrets even if a
 writer changes the YAML on another branch. These settings are essential; YAML
 alone cannot enforce them. Administrators can still reconfigure protections.
 
-Compilation receives only the two app identifiers on a separate hosted runner,
-without signing or upload credentials. Signing downloads only the same run's
-artifact by ID, checks its SHA-256, and safely extracts it. Only release scripts
-from the workflow commit run beside credentials;
+Compilation of the selected Stable or combined Beta commit runs on a separate
+hosted runner with only the two app identifiers. Signing downloads only the
+same run's artifact by ID, checks its SHA-256, and safely extracts it. Only
+release scripts from the workflow commit run beside credentials;
 no package resolution or app build runs there. The App Store Connect key is
-available only to the upload and distribution steps. Each step writes it to a
-private temporary file and removes it on exit. Signing files and the temporary
-keychain are removed before the workflow waits for Apple's review; hosted runners
-are discarded afterward.
+available only to the group verification, upload, and distribution steps. Each
+step handles it in a private temporary directory and removes any key files on
+exit. Signing files and the temporary keychain are removed before the workflow
+waits for Apple's review; hosted runners are discarded afterward.
 
 Secrets keep configured values out of the workflow source and enable log
 masking; they do not make app identifiers confidential. The existing Xcode

@@ -5,6 +5,12 @@ on:
     branches: ["**"]
   push:
     branches: ["**"]
+  workflow_call:
+    inputs:
+      source_sha:
+        description: Exact combined beta commit to test
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -21,6 +27,18 @@ jobs:
       TZ: UTC
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Verify combined beta commit
+        if: ${{ inputs.source_sha != '' }}
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+
+      - name: Test release automation
+        run: python3 -m unittest discover -s Scripts/Release -p 'test_*.py'
 
       - name: Print Xcode version
         run: xcodebuild -version
