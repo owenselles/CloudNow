@@ -13,6 +13,7 @@ from testflight_inputs import BUILD_NUMBER_DESCRIPTION, decode_what_to_test, is_
 
 
 SHA = re.compile(r"[0-9a-f]{40}")
+REPOSITORY_NAME = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 
 
 class BetaError(Exception):
@@ -42,23 +43,66 @@ def api(path, *, paginate=False, params=()):
     return json.loads(response.stdout)
 
 
+def base_repository_matches(repo):
+    return (
+        repo.get("full_name") == os.environ["GITHUB_REPOSITORY"]
+        and repo.get("id") == int(os.environ["GITHUB_REPOSITORY_ID"])
+    )
+
+
+def valid_repository(name, repository_id):
+    return (
+        isinstance(name, str) and REPOSITORY_NAME.fullmatch(name) is not None
+        and type(repository_id) is int and repository_id > 0
+    )
+
+
+def is_fork(pr):
+    return pr["repository_id"] != int(os.environ["GITHUB_REPOSITORY_ID"])
+
+
 def read_pr(number):
     pr = api(f"pulls/{number}")
+    base = pr.get("base") or {}
     head = pr.get("head") or {}
     repo = head.get("repo") or {}
     if (
-        pr.get("state") != "open"
-        or pr.get("base", {}).get("ref") != "main"
-        or repo.get("full_name") != os.environ["GITHUB_REPOSITORY"]
+        pr.get("number") != number or pr.get("state") != "open"
+        or base.get("ref") != "main" or not base_repository_matches(base.get("repo") or {})
     ):
-        raise BetaError(f"PR #{number} must be open, target main, and come from this repository.")
-    if not SHA.fullmatch(head.get("sha") or ""):
+        raise BetaError(f"PR #{number} must be open and target main in this repository.")
+    if not valid_repository(repo.get("full_name"), repo.get("id")):
+        raise BetaError(f"PR #{number} must have an existing source repository.")
+    if not isinstance(head.get("ref"), str) or not head["ref"]:
+        raise BetaError(f"PR #{number} has no source branch.")
+    if not isinstance(head.get("sha"), str) or not SHA.fullmatch(head["sha"]):
         raise BetaError(f"PR #{number} head does not point to a commit.")
-    return {"number": number, "branch": head["ref"], "sha": head["sha"]}, pr["title"]
+    return {
+        "number": number, "branch": head["ref"], "sha": head["sha"],
+        "repository": repo["full_name"], "repository_id": repo["id"],
+    }, pr["title"]
 
 
 def successful(check):
     return check["status"] == "completed" and check["conclusion"] == "success"
+
+
+def workflow_matches_pr(run, pr):
+    source = run.get("head_repository") or {}
+    if (
+        run.get("event") != "pull_request" or run.get("head_sha") != pr["sha"]
+        or run.get("head_branch") != pr["branch"]
+        or source.get("full_name") != pr["repository"] or source.get("id") != pr["repository_id"]
+        or not base_repository_matches(run.get("repository") or {})
+    ):
+        return False
+
+    associations = run.get("pull_requests")
+    # GitHub omits pull request associations for runs from forks.
+    if associations == []:
+        return is_fork(pr)
+    return any(item.get("number") == pr["number"] and (item.get("head") or {}).get("sha") == pr["sha"]
+               for item in (associations or []))
 
 
 def require_workflow_success(pr, workflow, label):
@@ -72,9 +116,7 @@ def require_workflow_success(pr, workflow, label):
         run
         for page in pages
         for run in page["workflow_runs"]
-        if run["event"] == "pull_request" and run["head_sha"] == sha
-        and any(item["number"] == number and item["head"]["sha"] == sha
-                for item in (run.get("pull_requests") or []))
+        if workflow_matches_pr(run, pr)
     ]
     if not candidates:
         raise BetaError(f"{label} has no run for PR #{number} at {sha}.")
@@ -107,7 +149,10 @@ def require_pr_checks(pr):
         raise BetaError(f"PR #{number} has unsuccessful check runs: {', '.join(unsuccessful)}")
     if not any(check["app"]["slug"] == "github-advanced-security" and check["name"] == "CodeQL"
                for check in checks):
-        raise BetaError(f"The PR #{number} CodeQL check has not completed successfully.")
+        if not is_fork(pr):
+            raise BetaError(f"The PR #{number} CodeQL check has not completed successfully.")
+        print(f"::notice::Fork PR #{number} has no default CodeQL check. "
+              "The combined beta commit will undergo dedicated CodeQL analysis before release.")
 
     pages = api(f"commits/{sha}/status", paginate=True)
     unsuccessful = [
@@ -136,10 +181,11 @@ def validate_manifest(manifest):
         raise BetaError("Invalid PR list in beta source manifest.")
     numbers = []
     for pr in prs:
-        if (not isinstance(pr, dict) or set(pr) != {"number", "branch", "sha"}
+        if (not isinstance(pr, dict) or set(pr) != {"number", "branch", "sha", "repository", "repository_id"}
                 or type(pr["number"]) is not int or pr["number"] < 1
                 or not isinstance(pr["branch"], str) or not pr["branch"]
-                or not isinstance(pr["sha"], str) or not SHA.fullmatch(pr["sha"])):
+                or not isinstance(pr["sha"], str) or not SHA.fullmatch(pr["sha"])
+                or not valid_repository(pr["repository"], pr["repository_id"])):
             raise BetaError("Invalid PR in beta source manifest.")
         numbers.append(pr["number"])
     if len(set(numbers)) != len(numbers):
@@ -178,7 +224,7 @@ def combine(base_sha, prs):
     if git("rev-parse", "HEAD").stdout.strip() != base_sha:
         raise BetaError("The checkout does not match the pinned main commit.")
     for pr in prs:
-        git("fetch", "--no-tags", "--no-recurse-submodules", "origin", pr["sha"])
+        git("fetch", "--no-tags", "--no-recurse-submodules", "origin", f"refs/pull/{pr['number']}/head")
         if git("rev-parse", "FETCH_HEAD").stdout.strip() != pr["sha"]:
             raise BetaError(f"Fetched commit does not match PR #{pr['number']}.")
         merge_base = git("merge-base", base_sha, pr["sha"]).stdout.strip()

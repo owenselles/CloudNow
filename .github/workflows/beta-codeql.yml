@@ -1,0 +1,67 @@
+name: Beta CodeQL scan
+
+on:
+  workflow_call:
+    inputs:
+      source_sha:
+        description: Exact source commit to scan
+        required: true
+        type: string
+      report_name:
+        description: SARIF report artifact name
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  scan:
+    runs-on: macos-26-intel
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      CLOUDNOW_DISABLE_LIVE_SERVICES: "1"
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
+      TZ: UTC
+    steps:
+      - name: Checkout trusted scanner
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: release-tools
+          sparse-checkout: Scripts/Release
+          persist-credentials: false
+
+      - name: Checkout pinned source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.source_sha }}
+          path: source
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Verify checked-out commit
+        working-directory: source
+        env:
+          COMMIT_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$(git rev-parse HEAD)" != "$COMMIT_SHA" ]]; then
+            echo "::error::Checked-out commit does not match the requested scan source."
+            exit 1
+          fi
+
+      - name: Build and scan Swift, Python and GitHub Actions
+        working-directory: source
+        run: bash "$GITHUB_WORKSPACE/release-tools/Scripts/Release/scan-beta-codeql.sh"
+
+      - name: Transfer CodeQL reports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ inputs.report_name }}
+          path: ${{ runner.temp }}/codeql-reports/
+          if-no-files-found: error
+          retention-days: 7

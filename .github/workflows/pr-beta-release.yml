@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       pr_numbers:
-        description: Open PR numbers, comma-separated (e.g. 150,151)
+        description: Open PR numbers, including forks, comma-separated (e.g. 150,151)
         required: true
         type: string
       branch:
@@ -84,7 +84,11 @@ jobs:
           VERSION: ${{ inputs.version }}
           BUILD_NUMBER: ${{ inputs.build_number }}
           WHAT_TO_TEST: ${{ inputs.what_to_test }}
-        run: python3 Scripts/Release/beta-source.py resolve
+        run: |
+          set -euo pipefail
+          trusted_scripts="$(mktemp -d "$RUNNER_TEMP/cloudnow-beta-release.XXXXXX")"
+          cp -R Scripts/Release/. "$trusted_scripts/"
+          python3 "$trusted_scripts/beta-source.py" resolve
 
   tests:
     needs: resolve
@@ -102,8 +106,66 @@ jobs:
     with:
       source_sha: ${{ needs.resolve.outputs.commit_sha }}
 
+  baseline:
+    needs: resolve
+    uses: ./.github/workflows/beta-codeql.yml
+    permissions:
+      contents: read
+    with:
+      source_sha: ${{ github.sha }}
+      report_name: cloudnow-beta-codeql-baseline-${{ github.run_id }}-${{ github.run_attempt }}
+
+  candidate:
+    needs: resolve
+    uses: ./.github/workflows/beta-codeql.yml
+    permissions:
+      contents: read
+    with:
+      source_sha: ${{ needs.resolve.outputs.commit_sha }}
+      report_name: cloudnow-beta-codeql-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+
+  codeql_gate:
+    needs: [resolve, baseline, candidate]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted release scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: Scripts/Release
+
+      - name: Download baseline CodeQL reports
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: cloudnow-beta-codeql-baseline-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/codeql-baseline
+
+      - name: Download candidate CodeQL reports
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: cloudnow-beta-codeql-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/codeql-candidate
+
+      - name: Verify report commits and gate new findings
+        env:
+          BASELINE_SHA: ${{ github.sha }}
+          CANDIDATE_SHA: ${{ needs.resolve.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$(cat "$RUNNER_TEMP/codeql-baseline/commit.txt")" != "$BASELINE_SHA" ]] ||
+             [[ "$(cat "$RUNNER_TEMP/codeql-candidate/commit.txt")" != "$CANDIDATE_SHA" ]]; then
+            echo "::error::CodeQL reports do not match the pinned main and beta source commits."
+            exit 1
+          fi
+          python3 Scripts/Release/codeql_gate.py \
+            --baseline-dir "$RUNNER_TEMP/codeql-baseline" \
+            --candidate-dir "$RUNNER_TEMP/codeql-candidate"
+
   build:
-    needs: [resolve, tests, lint]
+    needs: resolve
     runs-on: macos-26
     timeout-minutes: 120
     permissions:
@@ -154,6 +216,7 @@ jobs:
 
       - name: Package IPA
         run: |
+          set -euo pipefail
           mkdir -p "$RUNNER_TEMP/Payload"
           cp -r "$RUNNER_TEMP/CloudNow.xcarchive/Products/Applications/CloudNow.app" \
             "$RUNNER_TEMP/Payload/"
@@ -169,7 +232,7 @@ jobs:
           retention-days: 7
 
   publish:
-    needs: [resolve, build]
+    needs: [resolve, tests, lint, codeql_gate, build]
     if: ${{ github.run_attempt == 1 && github.triggering_actor == github.actor }}
     runs-on: ubuntu-latest
     permissions:
@@ -219,12 +282,12 @@ jobs:
 
           base_sha="$(jq -r '.base_sha' <<< "$SOURCE_MANIFEST")"
           pr_rows="$(jq -r --arg repo "$GITHUB_REPOSITORY" '
-            .prs[] | "| [#\(.number)](https://github.com/\($repo)/pull/\(.number)) | `\(.sha)` |"
+            .prs[] | "| [#\(.number)](https://github.com/\($repo)/pull/\(.number)) | `\(.repository)` | `\(.sha)` |"
           ' <<< "$SOURCE_MANIFEST")"
           notes="Combined beta build of the following pull requests, in merge order.
 
-          | Pull request | Pinned head commit |
-          | --- | --- |
+          | Pull request | Source repository | Pinned head commit |
+          | --- | --- | --- |
           $pr_rows
 
           Base main commit: $base_sha
@@ -262,7 +325,7 @@ jobs:
         run: |
           set -euo pipefail
           pr_rows="$(jq -r --arg repo "$GITHUB_REPOSITORY" '
-            .prs[] | "| [#\(.number)](https://github.com/\($repo)/pull/\(.number)) | `\(.sha)` |"
+            .prs[] | "| [#\(.number)](https://github.com/\($repo)/pull/\(.number)) | `\(.repository)` | `\(.sha)` |"
           ' <<< "$SOURCE_MANIFEST")"
 
           comment_body="<!-- cloudnow-beta-release -->
@@ -279,8 +342,8 @@ jobs:
 
           Included PRs:
 
-          | Pull request | Pinned head commit |
-          | --- | --- |
+          | Pull request | Source repository | Pinned head commit |
+          | --- | --- | --- |
           $pr_rows
 
           TestFlight upload and external review are separate steps. Follow the [workflow run](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) for distribution status."
@@ -314,7 +377,7 @@ jobs:
       APPLE_BUNDLE_ID: ${{ secrets.APPLE_BUNDLE_ID }}
 
   cleanup:
-    needs: [resolve, publish, notify, testflight]
+    needs: [resolve, tests, lint, baseline, candidate, build, codeql_gate, publish, notify, testflight]
     if: ${{ always() && needs.resolve.result == 'success' && github.run_attempt == 1 && github.triggering_actor == github.actor }}
     runs-on: ubuntu-latest
     permissions:
