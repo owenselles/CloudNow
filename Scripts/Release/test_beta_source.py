@@ -50,7 +50,7 @@ class BetaSourceTests(unittest.TestCase):
 
     def test_beta_workflows_disable_actions_cache(self):
         workflows = Path(__file__).resolve().parents[2] / ".github" / "workflows"
-        for name in ("pr-beta-release.yml", "beta-codeql.yml"):
+        for name in ("pr-beta-release.yml", "beta-worker.yml", "beta-codeql.yml"):
             with self.subTest(workflow=name):
                 lines = (workflows / name).read_text(encoding="utf-8").splitlines()
                 self.assertIn("cache-mode: none", lines)
@@ -278,6 +278,28 @@ class BetaSourceTests(unittest.TestCase):
             with self.assertRaisesRegex(beta_source.BetaError, "changes workflow files"):
                 beta_source.require_pr_checks(self.pr)
 
+    def test_rejects_protected_release_and_local_action_changes_even_when_reviewed(self):
+        for path in ("Scripts/Release/sign-testflight.sh", ".github/actions/setup/action.yml",
+                     "Scripts/.gitattributes", ".gitmodules", ".lfsconfig"):
+            responses = self.pr_check_api(files=[{"filename": "notes.txt", "previous_filename": path}])
+            with self.subTest(path=path), patch.dict(os.environ, {"REVIEW_SENSITIVE_CHANGES": "true"}), patch.object(
+                beta_source, "api", side_effect=lambda endpoint, **kwargs: responses[endpoint]
+            ), self.assertRaisesRegex(beta_source.BetaError, "changes trusted release or CI files"):
+                beta_source.require_pr_checks(self.pr)
+
+    def test_sensitive_build_and_test_files_require_explicit_review(self):
+        for path in ("Scripts/validate_coverage.py", "CloudNow.xcodeproj/project.pbxproj", "Package.resolved"):
+            responses = self.pr_check_api(files=[{"filename": path}])
+            with self.subTest(path=path), patch.object(
+                beta_source, "api", side_effect=lambda endpoint, **kwargs: responses[endpoint]
+            ):
+                with patch.dict(os.environ, {"REVIEW_SENSITIVE_CHANGES": "false"}), self.assertRaisesRegex(
+                    beta_source.BetaError, "security-sensitive build or CI files"
+                ):
+                    beta_source.require_pr_checks(self.pr)
+                with patch.dict(os.environ, {"REVIEW_SENSITIVE_CHANGES": "true"}):
+                    beta_source.require_pr_checks(self.pr)
+
     def test_latest_matching_workflow_attempt_must_pass(self):
         for pr in (self.pr, self.fork_pr):
             older = self.workflow_run(pr=pr)
@@ -399,6 +421,25 @@ class CombinedCommitTests(unittest.TestCase):
         self.clone_checkout()
         with self.assertRaisesRegex(beta_source.BetaError, "PR #150 changes workflow files"):
             beta_source.combine(self.base, [pr])
+
+    def test_rejects_protected_release_changes_in_git_even_if_reviewed(self):
+        pr = self.make_pr(160, "Scripts/Release/example.py", "print('unsafe')\n", repository=FORK_REPOSITORY)
+        self.clone_checkout()
+        with patch.dict(os.environ, {"REVIEW_SENSITIVE_CHANGES": "true"}), self.assertRaisesRegex(
+            beta_source.BetaError, "PR #160 changes trusted release or CI files"
+        ):
+            beta_source.combine(self.base, [pr])
+
+    def test_detects_sensitive_git_changes_and_allows_explicit_review(self):
+        pr = self.make_pr(160, "Scripts/validate_coverage.py", "print('coverage')\n", repository=FORK_REPOSITORY)
+        self.clone_checkout()
+        with patch.dict(os.environ, {"REVIEW_SENSITIVE_CHANGES": "false"}), self.assertRaisesRegex(
+            beta_source.BetaError, "PR #160 changes security-sensitive build or CI files"
+        ):
+            beta_source.combine(self.base, [pr])
+        with patch.dict(os.environ, {"REVIEW_SENSITIVE_CHANGES": "true"}):
+            commit = beta_source.combine(self.base, [pr])
+            self.git(self.checkout, "merge-base", "--is-ancestor", pr["sha"], commit)
 
 
 if __name__ == "__main__":

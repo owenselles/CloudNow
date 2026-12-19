@@ -188,12 +188,14 @@ fork.
 Both Beta and Stable releases support
 [dotted build numbers and multiline testing notes](Documentation/TestFlight.md#release-inputs).
 The Beta workflow combines the pinned PR heads with the selected `main` commit.
-It schedules Tests, Lint, dedicated CodeQL scans of Swift, Python, and GitHub
-Actions, and the unsigned IPA archive build in parallel. The CodeQL gate compares
-the candidate scans against the pinned `main` baseline. After all checks and the
-archive pass, the workflow publishes a GitHub pre-release IPA and uses the
-protected TestFlight release process to distribute a signed build to the
-external Beta group. The [TestFlight release guide](Documentation/TestFlight.md#beta-release)
+The trusted coordinator dispatches a separate, read-only worker on the temporary
+branch to run Tests, Lint, dedicated CodeQL scans of Swift, Python, and GitHub
+Actions, and a single unsigned archive build in parallel. The CodeQL gate compares
+the candidate scans against the pinned `main` baseline. After all checks and
+artifact verification pass, approve the protected TestFlight release. The
+workflow signs and uploads the archive to the external Beta group and publishes
+the same archive as an unsigned GitHub pre-release IPA. The
+[TestFlight release guide](Documentation/TestFlight.md#beta-release)
 describes PR selection, security checks, approval, and distribution. The
 automatic GitHub IPA release after successful tests on `main` skips builds when
 changes are confined to documentation, tests, CI configuration, or `Scripts/`
