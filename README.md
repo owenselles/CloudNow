@@ -190,7 +190,9 @@ runs Tests and Lint on the combined code, publishes an unsigned GitHub
 pre-release IPA, and uses the protected TestFlight release process to distribute
 a signed build to the external Beta group. The [TestFlight release guide](Documentation/TestFlight.md#beta-release)
 describes PR selection, approval, and distribution. The automatic GitHub IPA
-release after successful tests on `main` continues for stable code.
+release after successful tests on `main` skips builds when changes are confined
+to documentation, tests, CI configuration, or `Scripts/` according to the
+[automatic release rules](Documentation/TestFlight.md#automatic-github-ipa-release).
 GitHub pre-releases are accessible to repository readers. Run the updated
 workflow from `main` after its changes have been merged.
 

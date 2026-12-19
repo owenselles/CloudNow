@@ -5,12 +5,37 @@ receives releases from `main`. [Beta](https://testflight.apple.com/join/UrcQqxhc
 receives builds combining selected open pull requests for testing before merge.
 Both groups use the same protected TestFlight signing and upload process.
 
-`Build and Release IPA` runs automatically after successful tests on `main`
-and creates the stable GitHub IPA with its existing sideload identity.
+`Build and Release IPA` automatically evaluates changes after successful tests
+on `main` and creates the stable GitHub IPA with its existing sideload identity
+when a release is needed.
 `Release to TestFlight` is the manual Stable upload workflow. `Beta Release`
 builds an unsigned GitHub pre-release IPA and a signed TestFlight Beta build
 from the same combined source. TestFlight builds independently with the
 configured bundle and team identifiers.
+
+## Automatic GitHub IPA release
+
+After successful Tests on a `main` push, the release workflow compares the
+original and tested commits to evaluate every changed path. It skips the IPA
+archive and GitHub release when all changes are confined to the following paths.
+
+- `Documentation/`, `docs/`, `App Store Media/`, `README.md`, `CONTRIBUTING.md`,
+  `AGENTS.md`, `CLAUDE.md`, `LICENSE`, `index.html`, and `privacy.html` for
+  documentation, website content, and store media.
+- `Scripts/` for release automation, test tooling, and community tooling outside
+  the app build.
+- `CloudNowTests/`, `CloudNowUITests/`, and `CloudNow.xctestplan` for test-only
+  changes outside the app archive.
+- `.github/`, `.gitlab/`, `.agents/`, `.claude/`, `.gitlab-ci.yml`,
+  `.gitlab-ci.yaml`, `.gitignore`, `.git-blame-ignore-revs`,
+  `.pre-commit-config.yaml`, `.swiftformat`, `.swiftlint.yml`, `skills-lock.json`,
+  and `Local.xcconfig.example` for CI and repository metadata.
+
+App source, resources, shared Xcode project files, and other paths trigger a
+release even when combined with the paths above. The workflow builds a release
+if it cannot determine the exact push range. Tests and Lint run for `main` and
+pull requests. Beta and Stable TestFlight releases use their manual workflow
+controls below.
 
 ## Required GitHub setup
 
