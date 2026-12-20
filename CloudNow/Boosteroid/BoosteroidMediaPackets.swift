@@ -29,21 +29,42 @@ nonisolated struct BoosteroidMediaKey: Equatable, Sendable {
 }
 
 nonisolated struct BoosteroidAudioPackets {
-    private var lastSequence: UInt32?
-    private var lastRTP: UInt16?
+    enum Entry: Equatable {
+        case packet(Data, recovered: Bool = false)
+        case conceal(UInt32)
+    }
 
-    /// A missing entry requests one decoder concealment interval.
-    mutating func receive(_ packet: Data, version: Int, key: BoosteroidMediaKey) throws -> [Data?] {
+    private var lastSequence: UInt32?
+    private var groupedFrames: UInt32?
+    private var lastRTP: (sequence: UInt16, timestamp: UInt32, frames: UInt32)?
+
+    private mutating func receiveRTP(_ bytes: [UInt8]) -> [Entry] {
+        let payload = Data(bytes.dropFirst(12))
+        guard let frames = BoosteroidOpusDecoder.framesInPacket(payload) else { return [] }
+        let sequence = UInt16(bytes[2]) << 8 | UInt16(bytes[3])
+        let timestamp = bytes[4 ..< 8].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+        let delta = lastRTP.map { Int(Int16(bitPattern: sequence &- $0.sequence)) } ?? 1
+        guard delta > 0 else { return [] }
+        defer { lastRTP = (sequence, timestamp, frames) }
+        let current = Entry.packet(payload)
+        guard let lastRTP, (2 ... 3).contains(delta) else { return [current] }
+        let missing = UInt32(delta - 1)
+        // RTP timestamps mark packet starts in 48 kHz samples, including across rollover.
+        let elapsed = timestamp &- lastRTP.timestamp
+        if timestamp == 0, lastRTP.timestamp == 0 {
+            return [.conceal(missing * lastRTP.frames), current]
+        }
+        guard elapsed > lastRTP.frames else { return [current] }
+        let gap = elapsed - lastRTP.frames
+        guard gap.isMultiple(of: 120), gap >= missing * 120, gap <= missing * 960 else { return [current] }
+        return [.conceal(gap), current]
+    }
+
+    mutating func receive(_ packet: Data, version: Int, key: BoosteroidMediaKey) throws -> [Entry] {
         let bytes = [UInt8](packet)
         guard (3 ... 8987).contains(bytes.count) else { return [] }
         if bytes[0] == 0x80, bytes[1] & 0x7F == 97, bytes.count > 12 {
-            guard bytes.count - 12 <= 1275 else { return [] }
-            let sequence = UInt16(bytes[2]) << 8 | UInt16(bytes[3])
-            let delta = lastRTP.map { Int(Int16(bitPattern: sequence &- $0)) } ?? 1
-            guard delta > 0 else { return [] }
-            lastRTP = sequence
-            let missing = delta <= 3 ? delta - 1 : 0
-            return Array(repeating: nil, count: missing) + [Data(bytes.dropFirst(12))]
+            return receiveRTP(bytes)
         }
         guard version >= 5, bytes[0] == 1, bytes.count >= 9, bytes[1] & 2 != 0 else { return [] }
         let sequence = bytes[2 ..< 6].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
@@ -74,8 +95,29 @@ nonisolated struct BoosteroidAudioPackets {
         guard cursor == bytes.count else { throw BoosteroidError.invalidResponse }
         lastSequence = sequence
         let ages = (0 ... min(7, Int(delta) - 1)).reversed()
-        let concealHistory = ages.filter { $0 > 0 && entries[$0] == nil }.count <= 2
-        return ages.filter { $0 == 0 || concealHistory || entries[$0] != nil }.map { entries[$0] }
+        let concealHistory = delta <= 8 && ages.filter { $0 > 0 && entries[$0] == nil }.count <= 2
+        // Grouped audio has no sample timestamp. Use the most recent packet's
+        // duration, including recovered copies, and forget it after a long gap.
+        if delta > 8 {
+            groupedFrames = nil
+        }
+        // On startup the current packet may be missing but an older copy can
+        // still establish a duration. Do not replay copies before the anchor.
+        if groupedFrames == nil, let newest = entries.keys.min(), let packet = entries[newest] {
+            groupedFrames = BoosteroidOpusDecoder.framesInPacket(packet)
+        }
+        var result: [Entry] = []
+        for age in ages {
+            if let data = entries[age] {
+                if let frames = BoosteroidOpusDecoder.framesInPacket(data) {
+                    groupedFrames = frames
+                }
+                result.append(.packet(data, recovered: age > 0))
+            } else if age == 0 || concealHistory, let frames = groupedFrames {
+                result.append(.conceal(frames))
+            }
+        }
+        return result
     }
 }
 

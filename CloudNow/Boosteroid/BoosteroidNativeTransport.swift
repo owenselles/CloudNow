@@ -159,6 +159,10 @@ final class BoosteroidNativeTransport {
         audio?.decodedAudioRate
     }
 
+    func logAudioDiagnostics() {
+        audio?.logDiagnostics()
+    }
+
     private var version = 0
     private var tasks: [Task<Void, Never>] = []
     private var draining: Task<Void, Never>?
@@ -438,7 +442,8 @@ final class BoosteroidNativeTransport {
         tasks.append(Task { [weak self, socket] in
             do {
                 try await audioFlow.run(socket: socket) { [weak self] data in
-                    await self?.receiveAudio(data, epoch: epoch, version: version, key: key)
+                    let arrival = ContinuousClock.now
+                    await self?.receiveAudio(data, epoch: epoch, version: version, key: key, arrival: arrival)
                 }
             } catch {
                 if !Task.isCancelled, self?.generation == epoch {
@@ -448,9 +453,9 @@ final class BoosteroidNativeTransport {
         })
     }
 
-    private func receiveAudio(_ data: Data, epoch: UUID, version: Int, key: BoosteroidMediaKey) {
+    private func receiveAudio(_ data: Data, epoch: UUID, version: Int, key: BoosteroidMediaKey, arrival: ContinuousClock.Instant) {
         guard generation == epoch else { return }
-        audio?.receive(data, version: version, key: key)
+        audio?.receive(data, version: version, key: key, arrival: arrival)
     }
 
     private func requestKeyframe(epoch: UUID) {

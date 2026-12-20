@@ -23,6 +23,14 @@ The player uses the TV queue and token-only V2 start, a native WebSocket for con
 
 While connecting, CloudNow displays save-loading progress when the gateway supplies it. Each percentage increase renews the 30-second wait for video. If loading stalls, the existing session remains available for recovery.
 
+## Playback timing
+
+Native video has no verified source clock. CloudNow estimates its cadence from the median of the last five picture arrival intervals and limits extra delay to one 60 Hz frame. A dropped picture leaves audio running independently at 48 kHz.
+
+For short audio gaps, CloudNow uses the RTP sample clock when available. Grouped audio uses redundant packets first and estimates missing durations from nearby Opus packets. A gap longer than seven missing packets disables historical concealment. The 200 ms audio queue counts PCM waiting for the player to render. HDMI or Bluetooth output latency is measured separately.
+
+For device testing, enable **Standard** statistics and filter the device debug log for `BoosteroidAudio`. The two frame counts for packet size and concealment use 48 samples per millisecond. The log also shows recovered and rejected packets, queue depth, overflow count, time from scheduling to render completion, output latency and peak handoff time to the main actor. These measurements help diagnose stalls. Confirm audible sync separately with a simultaneous flash and click before and after a route change.
+
 ## Local multiplayer
 
 Choose a game that supports local multiplayer on one PC. Pair each controller separately with Apple TV and use the game's own controls to join. CloudNow registers up to four extended controllers on the same stream. A fifth waits until a slot opens. The gateway assigns each controller an ID, and the game determines player order and how many players can join. Four-controller routing has been tested with simulated devices. Live multiplayer on Apple TV still needs verification.

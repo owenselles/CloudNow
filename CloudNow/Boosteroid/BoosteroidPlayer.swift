@@ -514,6 +514,9 @@ final class BoosteroidPlayer: Identifiable {
         guard id == diagnosticsID else { return }
         activeCodec = native?.codec
         decodedAudioRate = native?.decodedAudioRate
+        if stats == .standard {
+            native?.logAudioDiagnostics()
+        }
         guard sample.avMetricSamples > lastMetricsSample else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if let last = lastMetricsTime, now > last, sample.avMetricSamples == lastMetricsSample + 1 {

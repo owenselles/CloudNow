@@ -9,21 +9,35 @@ nonisolated struct AdaptiveFramePacer: Sendable {
     }
 
     private(set) var jitter: TimeInterval = 0
-    private var previousArrival: (timestamp: UInt32, time: TimeInterval)?
-    private var previousPresentation: (timestamp: UInt32, time: TimeInterval)?
+    private var previousArrival: (timestamp: UInt32?, time: TimeInterval)?
+    private var previousPresentation: (timestamp: UInt32?, time: TimeInterval)?
+    private var arrivalIntervals: [TimeInterval] = []
+    private var estimatedInterval: TimeInterval?
 
     init(frameRate: Int) {
         self.frameRate = max(30, frameRate)
     }
 
     /// Returns true when a discontinuity invalidates an already scheduled frame.
-    mutating func observe(timestamp: UInt32, arrivalTime: TimeInterval) -> Bool {
+    mutating func observe(timestamp: UInt32?, arrivalTime: TimeInterval) -> Bool {
         defer { previousArrival = (timestamp, arrivalTime) }
         guard let previousArrival else { return false }
         let elapsed = arrivalTime - previousArrival.time
-        guard let interval = Self.interval(from: previousArrival.timestamp, to: timestamp),
-              elapsed >= 0, elapsed <= 0.25
-        else {
+        guard elapsed >= 0, elapsed <= 0.25 else {
+            reset()
+            return true
+        }
+        // Native pictures carry no RTP clock. The median resists an isolated
+        // dropped picture or a late/early pair and follows a sustained rate change.
+        if previousArrival.timestamp == nil, timestamp == nil {
+            if arrivalIntervals.count == 5 {
+                arrivalIntervals.removeFirst()
+            }
+            arrivalIntervals.append(elapsed)
+            guard arrivalIntervals.count == 5 else { return false }
+            estimatedInterval = arrivalIntervals.sorted()[2]
+        }
+        guard let interval = interval(from: previousArrival.timestamp, to: timestamp) else {
             reset()
             return true
         }
@@ -35,25 +49,31 @@ nonisolated struct AdaptiveFramePacer: Sendable {
         return false
     }
 
-    func deadline(timestamp: UInt32, arrivalTime: TimeInterval, now: TimeInterval) -> TimeInterval {
+    func deadline(timestamp: UInt32?, arrivalTime: TimeInterval, now: TimeInterval) -> TimeInterval {
         guard let previousPresentation,
-              let interval = Self.interval(from: previousPresentation.timestamp, to: timestamp)
+              let interval = interval(from: previousPresentation.timestamp, to: timestamp)
         else { return now }
         let budget = min(maximumDelay, jitter * 2)
         return max(now, min(previousPresentation.time + interval, arrivalTime + budget))
     }
 
-    mutating func didSubmit(timestamp: UInt32, deadline: TimeInterval) {
+    mutating func didSubmit(timestamp: UInt32?, deadline: TimeInterval) {
         previousPresentation = (timestamp, deadline)
     }
 
     mutating func reset() {
         previousArrival = nil
         previousPresentation = nil
+        arrivalIntervals.removeAll(keepingCapacity: true)
+        estimatedInterval = nil
         jitter = 0
     }
 
-    private static func interval(from previous: UInt32, to current: UInt32) -> TimeInterval? {
+    private func interval(from previous: UInt32?, to current: UInt32?) -> TimeInterval? {
+        if previous == nil, current == nil {
+            return estimatedInterval
+        }
+        guard let previous, let current else { return nil }
         let ticks = current &- previous
         // Reject duplicates, backwards time, and gaps; unsigned subtraction allows RTP rollover.
         guard ticks > 0, ticks <= 22500 else { return nil }
