@@ -193,9 +193,9 @@ struct BoosteroidIntegrationTests {
         var receiver = BoosteroidAudioPackets()
         let key = try BoosteroidMediaKey(hex: String(repeating: "00", count: 16))
         let first = Data([1, 0x22, 255, 255, 255, 254, 0, 0, 1, 1])
-        #expect(try receiver.receive(first, version: 5, key: key) == [Data([1])])
+        #expect(try receiver.receive(first, version: 5, key: key) == [.packet(Data([1]))])
         let next = Data([1, 0x42, 0, 0, 0, 1, 1, 0, 1, 3, 0, 0, 1, 4])
-        #expect(try receiver.receive(next, version: 5, key: key) == [nil, Data([3]), Data([4])])
+        #expect(try receiver.receive(next, version: 5, key: key) == [.conceal(960), .packet(Data([3]), recovered: true), .packet(Data([4]))])
         #expect(try receiver.receive(next, version: 5, key: key).isEmpty)
         #expect(try receiver.receive(first, version: 5, key: key).isEmpty)
     }
@@ -206,8 +206,8 @@ struct BoosteroidIntegrationTests {
         func packet(sequence: UInt16) -> Data {
             Data([0x80, 97, UInt8(sequence >> 8), UInt8(truncatingIfNeeded: sequence)] + Array(repeating: 0, count: 8) + [0xFC])
         }
-        #expect(try receiver.receive(packet(sequence: 65535), version: 2, key: key) == [Data([0xFC])])
-        #expect(try receiver.receive(packet(sequence: 1), version: 2, key: key) == [nil, Data([0xFC])])
+        #expect(try receiver.receive(packet(sequence: 65535), version: 2, key: key) == [.packet(Data([0xFC]))])
+        #expect(try receiver.receive(packet(sequence: 1), version: 2, key: key) == [.conceal(960), .packet(Data([0xFC]))])
         #expect(try receiver.receive(packet(sequence: 1), version: 2, key: key).isEmpty)
     }
 
@@ -261,7 +261,7 @@ struct BoosteroidIntegrationTests {
         let datagram = Data([1, 0x23, 0, 0, 0, 17, 0, 0, 7] + ciphertext)
         let key = try BoosteroidMediaKey(hex: String(repeating: "00", count: 16))
         var receiver = BoosteroidAudioPackets()
-        #expect(try receiver.receive(datagram, version: 5, key: key) == [Data("fixture".utf8)])
+        #expect(try receiver.receive(datagram, version: 5, key: key) == [.packet(Data("fixture".utf8))])
     }
 
     @Test func avcSizeChangesReachTheSameDecoder() async throws {
@@ -315,7 +315,8 @@ struct BoosteroidIntegrationTests {
         let right = UnsafeBufferPointer(start: channels[1], count: Int(result.frameLength))
         #expect(left.reduce(0) { $0 + abs($1) } > right.reduce(0) { $0 + abs($1) })
         #expect(decoder.decode(Data()) == nil)
-        #expect(decoder.decode(nil)?.frameLength == 960)
+        let loss = try #require(BoosteroidOpusDecoder.concealmentPackets(frames: 960).first)
+        #expect(decoder.decode(loss)?.frameLength == 960)
         #expect(decoder.decode(Data([0xE4]))?.frameLength == 120)
     }
 

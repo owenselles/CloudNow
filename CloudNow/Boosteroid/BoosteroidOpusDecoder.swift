@@ -21,13 +21,25 @@ final nonisolated class BoosteroidOpusDecoder {
         converter.primeMethod = .none
     }
 
-    func decode(_ packet: Data?) -> AVAudioPCMBuffer? {
-        guard let output = AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: 960) else { return nil }
-        guard let packet else {
-            // A zero-length Opus frame requests PLC at the decoder. RFC 6716 section 3.2.1.
-            return decode(Data([0xFC]))
+    /// Zero-byte Opus frames request concealment. Split mixed-duration gaps into
+    /// exact 2.5, 5, 10 or 20 ms frames without rounding up to the decoder capacity.
+    static func concealmentPackets(frames: UInt32) -> [Data] {
+        guard frames <= 1920, frames.isMultiple(of: 120) else { return [] }
+        var remaining = frames
+        var packets: [Data] = []
+        let sizes: [(UInt32, UInt8)] = [(960, 0xFC), (480, 0xF4), (240, 0xEC), (120, 0xE4)]
+        for (size, toc) in sizes {
+            while remaining >= size {
+                packets.append(Data([toc]))
+                remaining -= size
+            }
         }
-        guard let frames = Self.framesInPacket(packet), frames <= output.frameCapacity else { return nil }
+        return packets
+    }
+
+    func decode(_ packet: Data) -> AVAudioPCMBuffer? {
+        guard let frames = Self.framesInPacket(packet),
+              let output = AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: 960) else { return nil }
         let input = AVAudioCompressedBuffer(format: opus, packetCapacity: 1, maximumPacketSize: packet.count)
         packet.copyBytes(to: input.data.assumingMemoryBound(to: UInt8.self), count: packet.count)
         input.byteLength = UInt32(packet.count)
@@ -51,7 +63,7 @@ final nonisolated class BoosteroidOpusDecoder {
         converter.reset()
     }
 
-    private static func framesInPacket(_ data: Data) -> UInt32? {
+    static func framesInPacket(_ data: Data) -> UInt32? {
         guard let toc = data.first, data.count <= 1275 else { return nil }
         let size = Int((toc >> 3) & 3)
         let frames: Int = if toc & 0x80 != 0 {
@@ -69,6 +81,7 @@ final nonisolated class BoosteroidOpusDecoder {
             guard let next = data.dropFirst().first else { return nil }
             count = Int(next & 63)
         }
-        return count > 0 ? UInt32(count * frames) : nil
+        let total = count * frames
+        return (120 ... 960).contains(total) ? UInt32(total) : nil
     }
 }

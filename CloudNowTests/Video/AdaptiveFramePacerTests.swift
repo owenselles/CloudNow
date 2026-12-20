@@ -1,8 +1,59 @@
 @testable import CloudNow
+import CoreVideo
 import Testing
 
 @Suite("Adaptive video frame pacing")
 struct AdaptiveFramePacerTests {
+    @Test("Native pictures use arrival cadence across loss and late delivery", arguments: [24.0, 25, 30, 50, 59.94, 60, 120])
+    func nativeCadence(rate: Double) throws {
+        var pixelBuffer: CVPixelBuffer?
+        let status = CVPixelBufferCreate(nil, 16, 16, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, nil, &pixelBuffer)
+        try #require(status == kCVReturnSuccess)
+        let buffer = try #require(pixelBuffer)
+        var pacer = AdaptiveFramePacer(frameRate: 60)
+        for index in 0 ..< 120 where index != 30 {
+            let arrival = (Double(index) + (index == 60 ? 0.8 : 0)) / rate
+            let input = VideoFrameInput(native: buffer, uptime: UInt64(arrival * 1_000_000_000))
+            #expect(input.rtpTimestamp == nil)
+            let reset = pacer.observe(timestamp: input.rtpTimestamp, arrivalTime: input.arrivalTime)
+            #expect(!reset)
+            let deadline = pacer.deadline(timestamp: input.rtpTimestamp, arrivalTime: input.arrivalTime, now: input.arrivalTime)
+            let delay = deadline - input.arrivalTime
+            #expect(delay >= 0 && delay <= pacer.maximumDelay + 0.000_001)
+            if index == 61 {
+                #expect(delay > 0.001)
+            }
+            if index <= 60 || index == 119 {
+                #expect(delay < 0.000_01)
+            }
+            pacer.didSubmit(timestamp: input.rtpTimestamp, deadline: deadline)
+        }
+    }
+
+    @Test("Native cadence adapts without retaining a stale deadline across a stall or source change")
+    func nativeCadenceChange() {
+        var pacer = AdaptiveFramePacer(frameRate: 60)
+        var arrival = 0.0
+        for rate in [60.0, 30, 60] {
+            for index in 0 ..< 60 {
+                arrival += 1 / rate
+                let reset = pacer.observe(timestamp: nil, arrivalTime: arrival)
+                #expect(!reset)
+                let deadline = pacer.deadline(timestamp: nil, arrivalTime: arrival, now: arrival)
+                if index == 59 {
+                    #expect(abs(deadline - arrival) < 0.000_01)
+                }
+                pacer.didSubmit(timestamp: nil, deadline: deadline)
+            }
+        }
+        let stalled = pacer.observe(timestamp: nil, arrivalTime: arrival + 1)
+        #expect(stalled && pacer.jitter == 0)
+        let changed = pacer.observe(timestamp: 0, arrivalTime: arrival + 1.01)
+        #expect(changed)
+        let resumed = pacer.observe(timestamp: 1500, arrivalTime: arrival + 1.02)
+        #expect(!resumed)
+    }
+
     @Test("First and steadily delivered frames have no added delay", arguments: [30, 60, 120])
     func stableDeliveryIsImmediate(frameRate: Int) {
         var pacer = AdaptiveFramePacer(frameRate: frameRate)

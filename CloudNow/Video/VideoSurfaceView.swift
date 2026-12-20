@@ -237,8 +237,7 @@ final class VideoSurfaceView: UIView {
     /// Submit native decoder output to the same inspection, pacing and display path as RTC.
     func nativeFrameSink() -> @Sendable (CVPixelBuffer) -> Void {
         { [renderer] buffer in
-            renderer.renderFrame(LKRTCVideoFrame(buffer: LKRTCCVPixelBuffer(pixelBuffer: buffer),
-                                                 rotation: ._0, timeStampNs: Int64(DispatchTime.now().uptimeNanoseconds)))
+            renderer.submit(VideoFrameInput(native: buffer))
         }
     }
 
@@ -525,13 +524,31 @@ final class VideoSurfaceView: UIView {
 
 // MARK: - WebRTC Video Renderer
 
+/// A real RTP timestamp can be zero at rollover. Native pictures have no RTP clock.
+nonisolated struct VideoFrameInput {
+    let frame: LKRTCVideoFrame
+    let rtpTimestamp: UInt32?
+    let arrivalTime: TimeInterval
+
+    init(native buffer: CVPixelBuffer, uptime: UInt64 = DispatchTime.now().uptimeNanoseconds) {
+        frame = LKRTCVideoFrame(buffer: LKRTCCVPixelBuffer(pixelBuffer: buffer), rotation: ._0, timeStampNs: Int64(uptime))
+        rtpTimestamp = nil
+        arrivalTime = Double(uptime) / 1_000_000_000
+    }
+
+    init(rtc frame: LKRTCVideoFrame) {
+        self.frame = frame
+        rtpTimestamp = UInt32(bitPattern: frame.timeStamp)
+        arrivalTime = Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000
+    }
+}
+
 /// Implements LKRTCVideoRenderer to receive decoded WebRTC frames and feed them
 /// to the display layer's background-safe AVSampleBufferVideoRenderer.
 private final nonisolated class WebRTCFrameRenderer: NSObject, LKRTCVideoRenderer, @unchecked Sendable {
     private struct PendingFrame: @unchecked Sendable {
-        let frame: LKRTCVideoFrame
+        let input: VideoFrameInput
         let trace: VideoFrameTrace?
-        let arrivalTime: TimeInterval
     }
 
     private enum DrainAction {
@@ -594,7 +611,12 @@ private final nonisolated class WebRTCFrameRenderer: NSObject, LKRTCVideoRendere
     }
 
     func renderFrame(_ frame: LKRTCVideoFrame?) {
-        guard let frame, let sampleBufferRenderer else { return }
+        guard let frame else { return }
+        submit(VideoFrameInput(rtc: frame))
+    }
+
+    func submit(_ input: VideoFrameInput) {
+        guard let sampleBufferRenderer else { return }
         let trace = diagnostics.beginFrame()
 
         if sampleBufferRenderer.status == .failed || sampleBufferRenderer.requiresFlushToResumeDecoding {
@@ -603,12 +625,12 @@ private final nonisolated class WebRTCFrameRenderer: NSObject, LKRTCVideoRendere
             return
         }
 
-        let pendingFrame = PendingFrame(frame: frame, trace: trace, arrivalTime: Self.now)
+        let pendingFrame = PendingFrame(input: input, trace: trace)
         let submission = state.withLock { state -> (PendingFrame?, UInt64?) in
             guard !state.isFlushing else { return (pendingFrame, nil) }
             if state.pacer?.observe(
-                timestamp: UInt32(bitPattern: frame.timeStamp),
-                arrivalTime: pendingFrame.arrivalTime
+                timestamp: input.rtpTimestamp,
+                arrivalTime: input.arrivalTime
             ) == true {
                 state.generation &+= 1
                 state.pendingDeadline = nil
@@ -673,16 +695,16 @@ private final nonisolated class WebRTCFrameRenderer: NSObject, LKRTCVideoRendere
                 return .idle
             }
             if var pacer = state.pacer {
-                let size = CGSize(width: Int(pending.frame.width), height: Int(pending.frame.height))
+                let size = CGSize(width: Int(pending.input.frame.width), height: Int(pending.input.frame.height))
                 if state.pacingSize != size {
                     pacer.reset()
                     state.pacingSize = size
                     state.pendingDeadline = nil
                 }
                 let now = Self.now
-                let timestamp = UInt32(bitPattern: pending.frame.timeStamp)
+                let timestamp = pending.input.rtpTimestamp
                 let deadline = state.pendingDeadline ?? pacer.deadline(
-                    timestamp: timestamp, arrivalTime: pending.arrivalTime, now: now
+                    timestamp: timestamp, arrivalTime: pending.input.arrivalTime, now: now
                 )
                 if deadline > now {
                     // Keep this deadline when newer arrivals replace the mailbox, avoiding starvation.
@@ -704,7 +726,7 @@ private final nonisolated class WebRTCFrameRenderer: NSObject, LKRTCVideoRendere
         generation renderGeneration: UInt64,
         renderer sampleBufferRenderer: AVSampleBufferVideoRenderer
     ) {
-        let frame = pendingFrame.frame
+        let frame = pendingFrame.input.frame
         let trace = pendingFrame.trace
 
         // Hardware-decoded H.264/H.265/AV1 frames arrive as CVPixelBuffer (NV12/420v).
