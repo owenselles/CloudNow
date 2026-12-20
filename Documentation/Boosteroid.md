@@ -37,6 +37,12 @@ Choose a game that supports local multiplayer on one PC. Pair each controller se
 
 Any player can open the pause menu using both menu buttons on their own controller. This releases all players' game inputs. After closing the menu, release held buttons and center the sticks before resuming. In **Keyboard & Mouse** mode, the first registered controller with a server ID controls the pointer and keyboard. If it disconnects, the next registered controller with an ID takes over.
 
+### Controller rumble
+
+In Boosteroid **Settings → Controller**, turn **Controller Rumble** on or off and choose **Rumble Power** from 25% to 100%. The default is on at 100%. These settings apply to the next Boosteroid connection. Rumble requires a compatible controller and a game that sends feedback.
+
+CloudNow routes feedback to the controller assigned by the gateway. Each update refreshes a 300 ms pulse, with separate left and right motor strengths. Pausing, switching to desktop controls, or ending the stream stops all pulses. Disconnecting a controller stops its own pulse. Simulator tests cover message routing and timing. Physical strength and motor mapping still need verification on Apple TV.
+
 ## Using a desktop launcher
 
 If Steam opens on its desktop screen, press Back on the Siri Remote or Share + Options on a DualShock 4. Choose **Keyboard & Mouse**. Move the cursor with the right stick and press R3 to click. On a DualShock 4 or DualSense you can also slide a finger on the touchpad and press the pad to click or drag. The gateway controls cursor visibility.

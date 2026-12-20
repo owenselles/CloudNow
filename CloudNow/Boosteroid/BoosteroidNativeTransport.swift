@@ -188,6 +188,7 @@ final class BoosteroidNativeTransport {
     private let keyboardSymbolChanged: (String?) -> Void
     private var writer: Task<Void, Never>?
     private let controllers: () -> [GCController]
+    private let makeRumble: (GCController) -> BoosteroidRumble?
     private var gamepad: BoosteroidGamepad?
     private var generation = UUID()
     private var lastRecovery = ContinuousClock.now - .seconds(1)
@@ -199,6 +200,7 @@ final class BoosteroidNativeTransport {
          menu: @escaping () -> Void, ready: @escaping () -> Void, failure: @escaping () -> Void,
          keyboard: @escaping () -> Void = {}, keyboardSymbolChanged: @escaping (String?) -> Void = { _ in },
          startupProgress: @escaping (Int) -> Void = { _ in }, activityRequested: @escaping (Int) -> Void = { _ in }, controllers: @escaping () -> [GCController] = GCController.controllers,
+         makeRumble: @escaping (GCController) -> BoosteroidRumble? = { BoosteroidRumble.forController($0) },
          makeFlow: @escaping @Sendable (String, UInt16) throws -> any BoosteroidMediaFlow = { try BoosteroidDatagramFlow(host: $0, port: $1) })
     {
         self.activityRequested = activityRequested
@@ -206,6 +208,7 @@ final class BoosteroidNativeTransport {
         self.keyboard = keyboard
         self.keyboardSymbolChanged = keyboardSymbolChanged
         self.controllers = controllers
+        self.makeRumble = makeRumble
         self.makeFlow = makeFlow
         self.socket = socket
         self.mode = mode
@@ -353,7 +356,7 @@ final class BoosteroidNativeTransport {
             self.codec = codec
             self.version = version
             if gamepad == nil {
-                let gamepad = BoosteroidGamepad(controllers: controllers, send: { [weak self] in self?.queue($0) }, menu: menu, keyboard: keyboard, keyboardSymbolChanged: keyboardSymbolChanged)
+                let gamepad = BoosteroidGamepad(controllers: controllers, send: { [weak self] in self?.queue($0) }, menu: menu, keyboard: keyboard, keyboardSymbolChanged: keyboardSymbolChanged, makeRumble: makeRumble)
                 self.gamepad = gamepad
                 gamepad.desktop.setCursorVisible(cursorVisible)
                 gamepad.setOverlay(overlayVisible)
@@ -380,6 +383,10 @@ final class BoosteroidNativeTransport {
                CFGetTypeID(number) != CFBooleanGetTypeID(), let id = number as? Int
             {
                 gamepad?.acknowledge(name: name, id: id)
+            }
+        case ("controller", "rumble"):
+            if let command = BoosteroidRumble.decode(object) {
+                gamepad?.rumble(command)
             }
         case ("cursor", "state"):
             if let visible = object["isVisible"] as? Bool {

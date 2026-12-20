@@ -6,6 +6,8 @@ struct BoosteroidServiceView: View {
     @Environment(CloudSessionCoordinator.self) private var sessions
     @State private var inputs = CloudInputDeviceMonitor()
     @AppStorage(BoosteroidMode.preferenceKey) private var preferredMode = BoosteroidMode.fullHD
+    @AppStorage(BoosteroidRumble.enabledKey) private var rumbleEnabled = true
+    @AppStorage(BoosteroidRumble.powerKey) private var rumblePower = 100
     @State private var player: BoosteroidPlayer?
     @State private var navigation = UIControllerNavigationCoordinator()
     @State private var tab = BoosteroidTab.library
@@ -88,6 +90,19 @@ struct BoosteroidServiceView: View {
                         accessibilityIdentifier: "boosteroid.settings.resolution",
                         options: modes.map { .init(value: $0, title: $0.rawValue) }
                     )
+                }
+                Section(L10n.text("controller")) {
+                    Toggle(L10n.text("controller_rumble"), isOn: $rumbleEnabled)
+                        .accessibilityIdentifier("boosteroid.settings.rumble")
+                    if rumbleEnabled {
+                        CloudNowSettingSelectionRow(
+                            L10n.text("controller_rumble_intensity"),
+                            description: L10n.text("controller_rumble_intensity_description"),
+                            selection: $rumblePower,
+                            accessibilityIdentifier: "boosteroid.settings.rumble-power",
+                            options: [25, 50, 75, 100].map { .init(value: $0, title: "\($0)%") }
+                        )
+                    }
                 }
                 Section(L10n.text("account")) {
                     Text(model.account?.name ?? "")
