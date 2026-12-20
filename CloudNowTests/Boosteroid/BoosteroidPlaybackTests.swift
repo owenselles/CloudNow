@@ -355,8 +355,8 @@ extension BoosteroidIntegrationTests {
     }
 
     @MainActor @Test func fullControlBufferStillFlushesGamepadReleases() async throws {
-        let device = GCController.withExtendedGamepad()
-        let pad = try #require(device.extendedGamepad)
+        let devices = (0 ..< 4).map { _ in GCController.withExtendedGamepad() }
+        let ids = [7, 19, 3, 11]
         let (gate, resume) = AsyncStream<Void>.makeStream()
         let blocked = Mutex(false)
         let socket = FixtureSocket([]) { message in
@@ -369,15 +369,19 @@ extension BoosteroidIntegrationTests {
         }
         var failed = false
         let native = BoosteroidNativeTransport(socket: socket, mode: .fullHD, present: { _ in }, menu: {}, ready: {},
-                                               failure: { failed = true }, controllers: { [device] })
+                                               failure: { failed = true }, controllers: { devices })
         let running = Task { try? await native.run() }
         defer { resume.finish(); native.stop(); running.cancel() }
         socket.inject(#"{"type":"stream","action":"setstatus","value":{"codec":"h264","proto":5}}"#)
-        try await waitUntil { socket.messages.contains { $0["action"] as? String == "connected" } }
-        pad.buttonA.setValue(1)
-        pad.leftThumbstick.setValueForXAxis(0.75, yAxis: 0)
-        socket.inject(#"{"type":"controller","action":"connected","name":"1","id":7}"#)
-        try await waitUntil { socket.messages.contains { $0["axes"] as? Int == 0 && $0["value"] as? Int != 0 } }
+        try await waitUntil { socket.messages.filter { $0["action"] as? String == "connected" }.count == 4 }
+        socket.inject(#"{"type":"controller","action":"connected","name":"1","id":true}"#)
+        for index in devices.indices.reversed() {
+            let pad = try #require(devices[index].extendedGamepad)
+            pad.buttonA.setValue(1)
+            pad.leftThumbstick.setValueForXAxis(index.isMultiple(of: 2) ? 0.75 : -0.75, yAxis: 0)
+            socket.inject(#"{"type":"controller","action":"connected","name":"\#(index + 1)","id":\#(ids[index])}"#)
+        }
+        try await waitUntil { socket.messages.filter { $0["axes"] as? Int == 0 }.count == 4 }
         native.requestSize(.fullHD)
         try await waitUntil { blocked.withLock { $0 } }
         for _ in 0 ..< 513 {
@@ -387,10 +391,15 @@ extension BoosteroidIntegrationTests {
         let stopped = native.stop()
         resume.finish()
         await stopped.value
-        let sent = socket.messages.filter { $0["id"] as? Int == 7 }
-        #expect(sent.contains { $0["button"] as? Int == 0 && $0["value"] as? Int == 0 })
-        #expect(sent.contains { $0["axes"] as? Int == 0 && $0["value"] as? Int == 0 })
-        #expect(sent.last?["action"] as? String == "disconnected")
+        let messages = socket.messages
+        for (index, id) in ids.enumerated() {
+            let sent = messages.filter { $0["id"] as? Int == id }
+            let stick = index.isMultiple(of: 2) ? 24575 : -24575
+            #expect(sent.filter { $0["button"] as? Int == 0 }.compactMap { $0["value"] as? Int } == [1, 0])
+            #expect(sent.filter { $0["axes"] as? Int == 0 }.compactMap { $0["value"] as? Int } == [stick, 0])
+            #expect(sent.filter { $0["action"] as? String == "disconnected" }.count == 1)
+            #expect(sent.last?["action"] as? String == "disconnected")
+        }
     }
 
     @MainActor @Test func stalledControlWriterIsCancelledDuringShutdown() async throws {
