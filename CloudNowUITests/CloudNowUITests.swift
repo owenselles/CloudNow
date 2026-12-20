@@ -993,6 +993,8 @@ final class CloudNowUITests: XCTestCase {
 
         selectTab(app.buttons["Settings"], movingRight: 2)
         XCTAssertTrue(element("boosteroid.settings.resolution", in: app).waitForExistence(timeout: 4))
+        XCTAssertTrue(element("boosteroid.settings.rumble", in: app).waitForExistence(timeout: 4))
+        XCTAssertTrue(element("boosteroid.settings.rumble-power", in: app).waitForExistence(timeout: 4))
         focusAndSelect(labelContaining: "Switch to Xbox Cloud Gaming", in: app, directions: [.down, .up], pressesPerDirection: 8)
         assertEmptyXboxHome(in: app)
         XCTAssertFalse(app.staticTexts["Boosteroid Fixture Player"].exists)

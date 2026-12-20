@@ -11,17 +11,21 @@ final class BoosteroidGamepad {
     private let keyboardSymbolChanged: (String?) -> Void
     private let menu: () -> Void
     private let controllers: () -> [GCController]
+    private let makeRumble: (GCController) -> BoosteroidRumble?
     private var observers: [NSObjectProtocol] = []
     private var nextAlias = 0
     private var pads: [BoosteroidPhysicalPad] = []
     private var desktopOwner: BoosteroidPhysicalPad?
     private var overlay = false
 
-    init(controllers: @escaping () -> [GCController] = GCController.controllers, send: @escaping ([String: Any]) -> Void, menu: @escaping () -> Void, keyboard: @escaping () -> Void = {}, keyboardSymbolChanged: @escaping (String?) -> Void = { _ in }) {
+    init(controllers: @escaping () -> [GCController] = GCController.controllers, send: @escaping ([String: Any]) -> Void, menu: @escaping () -> Void, keyboard: @escaping () -> Void = {}, keyboardSymbolChanged: @escaping (String?) -> Void = { _ in },
+         makeRumble: @escaping (GCController) -> BoosteroidRumble? = { BoosteroidRumble.forController($0) })
+    {
         desktop = BoosteroidDesktopInput(send: send)
         self.keyboard = keyboard
         self.keyboardSymbolChanged = keyboardSymbolChanged
         self.controllers = controllers
+        self.makeRumble = makeRumble
         self.send = send
         self.menu = menu
     }
@@ -71,8 +75,14 @@ final class BoosteroidGamepad {
         guard id > 0, let pad = pads.first(where: { $0.alias == name }), pad.assignedID == nil,
               !pads.contains(where: { $0.assignedID == id }) else { return }
         pad.assignedID = id
+        pad.rumble = makeRumble(pad.controller)
         updateDesktopOwner()
         sample(pad)
+    }
+
+    func rumble(_ command: RumbleCommand) {
+        guard !overlay, !desktop.enabled else { return }
+        pads.first { $0.assignedID == command.controllerId }?.rumble?.play(command)
     }
 
     private func updateDesktopOwner() {
@@ -148,6 +158,7 @@ private final class BoosteroidPhysicalPad {
     let profile: GCExtendedGamepad
     let alias: String
     var assignedID: Int?
+    var rumble: BoosteroidRumble?
     private let send: ([String: Any]) -> Void
     private let touchpad: ControllerTouchpad?
     private let priorTouch: GCControllerDirectionPadValueChangedHandler?
@@ -306,6 +317,7 @@ private final class BoosteroidPhysicalPad {
     }
 
     func neutralize() {
+        rumble?.stop()
         finishTap()
         pendingMenuButton = nil
         guard let assignedID else { return }
@@ -314,6 +326,8 @@ private final class BoosteroidPhysicalPad {
 
     func detach() {
         neutralize()
+        rumble?.cleanup()
+        rumble = nil
         if let assignedID {
             self.assignedID = nil
             send(["type": "controller", "action": "disconnected", "id": assignedID])

@@ -697,6 +697,7 @@ final class BoosteroidPlayer: Identifiable {
         if let activityPrompt {
             dismissActivity(activityPrompt)
         }
+        native?.setOverlay(true)
         let intent = forProviderSwitch ? .endAndSwitch : (nextEndIntent?.intent ?? .check)
         stage = .ending
         nextEndIntent = nil
