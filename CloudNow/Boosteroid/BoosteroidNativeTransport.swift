@@ -169,7 +169,7 @@ final class BoosteroidNativeTransport {
     }
 
     private var controls: AsyncStream<ControlBatch>.Continuation?
-    // gamepad.stop() emits a finite set of releases and a disconnect, even when controls is full.
+    // Reserve room for every pad's releases and disconnect, even when controls is full.
     private var shutdownMessages: [String] = []
     private var textCompletion: (@MainActor @Sendable (ControllerTextEntrySubmissionResult) -> Void)?
     var isSendingText: Bool {
@@ -372,7 +372,9 @@ final class BoosteroidNativeTransport {
             endpoint = next
             try configureMedia()
         case ("controller", "connected"):
-            if let name = object["name"] as? String, let id = object["id"] as? Int {
+            if let name = object["name"] as? String, let number = object["id"] as? NSNumber,
+               CFGetTypeID(number) != CFBooleanGetTypeID(), let id = number as? Int
+            {
                 gamepad?.acknowledge(name: name, id: id)
             }
         case ("cursor", "state"):

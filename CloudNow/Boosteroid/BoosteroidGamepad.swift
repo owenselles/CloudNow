@@ -1,36 +1,21 @@
 import Foundation
 @preconcurrency import GameController
 
-/// One controller belongs to one native socket. A reconnect always gets a fresh decimal alias.
+/// Registrations and gateway IDs are scoped to this native connection.
 @MainActor
 final class BoosteroidGamepad {
+    private static let maximumPads = 4
     private let send: ([String: Any]) -> Void
     let desktop: BoosteroidDesktopInput
     private let keyboard: () -> Void
     private let keyboardSymbolChanged: (String?) -> Void
-    private var touchpad: ControllerTouchpad?
-    private var priorTouch: GCControllerDirectionPadValueChangedHandler?
-    private var priorClick: GCControllerButtonValueChangedHandler?
-    private var suppressR3 = false
-    private var suppressTouchClick = false
-    private var suppressA = false
-    private var suppressY = false
     private let menu: () -> Void
     private let controllers: () -> [GCController]
-    private weak var controller: GCController?
-    private var priorHandler: GCExtendedGamepadValueChangedHandler?
-    private var gestures: [(GCControllerButtonInput, GCControllerElement.SystemGestureState)] = []
-    private var priorQueue: DispatchQueue?
     private var observers: [NSObjectProtocol] = []
     private var nextAlias = 0
-    private var assignedID: Int?
-    private var state = BoosteroidPadState()
+    private var pads: [BoosteroidPhysicalPad] = []
+    private var desktopOwner: BoosteroidPhysicalPad?
     private var overlay = false
-    private var chordDown = false
-    private var pendingMenuButton: Int?
-
-    private var tapRelease: Task<Void, Never>?
-    private var replayButton: Int?
 
     init(controllers: @escaping () -> [GCController] = GCController.controllers, send: @escaping ([String: Any]) -> Void, menu: @escaping () -> Void, keyboard: @escaping () -> Void = {}, keyboardSymbolChanged: @escaping (String?) -> Void = { _ in }) {
         desktop = BoosteroidDesktopInput(send: send)
@@ -49,29 +34,143 @@ final class BoosteroidGamepad {
                 let device = note.object as? GCController
                 MainActor.assumeIsolated {
                     guard let self, !self.observers.isEmpty else { return }
-                    if disconnected, let gone = device, gone === self.controller {
-                        self.detach()
+                    if disconnected, let device {
+                        self.remove(device)
                     }
-                    self.attachIfPossible()
+                    self.attachAvailable(excluding: disconnected ? device : nil)
                 }
             })
         }
         observers.append(NotificationCenter.default.addObserver(forName: .GCControllerUserCustomizationsDidChange, object: nil, queue: .main) { [weak self] note in
             let device = note.object as? GCController
             MainActor.assumeIsolated {
-                guard let self, let device, device === self.controller, self.assignedID != nil else { return }
+                guard let self, let device, device === self.desktopOwner?.controller else { return }
                 self.keyboardSymbolChanged(device.extendedGamepad?.buttonY.sfSymbolsName)
             }
         })
-        attachIfPossible()
+        attachAvailable()
     }
 
-    private func attachIfPossible() {
-        guard controller == nil, let controller = controllers().first(where: { $0.extendedGamepad != nil }),
-              let pad = controller.extendedGamepad else { return }
+    private func attachAvailable(excluding departing: GCController? = nil) {
+        for controller in controllers() {
+            guard !observers.isEmpty, pads.count < Self.maximumPads else { return }
+            guard controller !== departing, !pads.contains(where: { $0.controller === controller }),
+                  let profile = controller.extendedGamepad else { continue }
+            nextAlias += 1
+            let pad = BoosteroidPhysicalPad(controller: controller, profile: profile, alias: String(nextAlias), send: send)
+            pads.append(pad)
+            pad.installHandlers(changed: { [weak self] in self?.sample($0) }, touch: { [weak self] pad, x, y in
+                guard let self, pad === desktopOwner, !overlay else { return }
+                desktop.touch(x: x, y: y)
+            })
+            send(["type": "controller", "action": "connected", "name": pad.alias, "id": 0])
+        }
+    }
+
+    func acknowledge(name: String, id: Int) {
+        guard id > 0, let pad = pads.first(where: { $0.alias == name }), pad.assignedID == nil,
+              !pads.contains(where: { $0.assignedID == id }) else { return }
+        pad.assignedID = id
+        updateDesktopOwner()
+        sample(pad)
+    }
+
+    private func updateDesktopOwner() {
+        let owner = pads.first { $0.assignedID != nil }
+        guard owner !== desktopOwner else { return }
+        if desktop.enabled {
+            desktop.resetPointer()
+            desktopOwner?.neutralize()
+            if desktopOwner != nil {
+                owner?.suppressHeldInputs()
+            }
+        }
+        desktopOwner = owner
+        keyboardSymbolChanged(owner?.profile.buttonY.sfSymbolsName)
+    }
+
+    func setOverlay(_ visible: Bool) {
+        guard overlay != visible else { return }
+        overlay = visible
+        if visible {
+            neutralize()
+        }
+        pads.forEach { $0.suppressHeldInputs() }
+    }
+
+    func setDesktop(_ enabled: Bool) {
+        guard desktop.enabled != enabled else { return }
+        neutralize()
+        pads.forEach { $0.suppressHeldInputs() }
+        desktop.setEnabled(enabled)
+    }
+
+    private func sample(_ pad: BoosteroidPhysicalPad) {
+        guard !overlay, pad.assignedID != nil else { return }
+        if pad.menuChordPressed(desktop: desktop.enabled) {
+            menu()
+            return
+        }
+        if desktop.enabled {
+            if pad === desktopOwner {
+                pad.sampleDesktop(desktop, keyboard: keyboard)
+            }
+        } else {
+            pad.sampleGame()
+        }
+    }
+
+    private func neutralize() {
+        desktop.resetPointer()
+        pads.forEach { $0.neutralize() }
+    }
+
+    private func remove(_ controller: GCController) {
+        guard let index = pads.firstIndex(where: { $0.controller === controller }) else { return }
+        let pad = pads.remove(at: index)
+        updateDesktopOwner()
+        pad.detach()
+    }
+
+    func stop() {
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers.removeAll()
+        let attached = pads
+        pads.removeAll()
+        updateDesktopOwner()
+        attached.forEach { $0.detach() }
+    }
+}
+
+@MainActor
+private final class BoosteroidPhysicalPad {
+    let controller: GCController
+    let profile: GCExtendedGamepad
+    let alias: String
+    var assignedID: Int?
+    private let send: ([String: Any]) -> Void
+    private let touchpad: ControllerTouchpad?
+    private let priorTouch: GCControllerDirectionPadValueChangedHandler?
+    private let priorClick: GCControllerButtonValueChangedHandler?
+    private let priorHandler: GCExtendedGamepadValueChangedHandler?
+    private let priorQueue: DispatchQueue
+    private let gestures: [(GCControllerButtonInput, GCControllerElement.SystemGestureState)]
+    private var state = BoosteroidPadState()
+    private var chordDown = false
+    private var pendingMenuButton: Int?
+    private var tapRelease: Task<Void, Never>?
+    private var replayButton: Int?
+    private var suppressedButtons = Set<ObjectIdentifier>()
+    private var suppressedAxes = IndexSet()
+
+    init(controller: GCController, profile pad: GCExtendedGamepad, alias: String, send: @escaping ([String: Any]) -> Void) {
         self.controller = controller
-        nextAlias += 1
-        let alias = nextAlias
+        profile = pad
+        self.alias = alias
+        self.send = send
+        touchpad = controllerTouchpad(for: controller)
+        priorTouch = touchpad?.surface.valueChangedHandler
+        priorClick = touchpad?.button.pressedChangedHandler
         priorQueue = controller.handlerQueue
         priorHandler = pad.valueChangedHandler
         gestures = [pad.buttonMenu, pad.buttonOptions, pad.buttonA, pad.buttonB, pad.buttonX, pad.buttonY,
@@ -82,82 +181,83 @@ final class BoosteroidGamepad {
             element.preferredSystemGestureState = .disabled
             return (element, previous)
         }
+    }
+
+    func installHandlers(changed: @escaping (BoosteroidPhysicalPad) -> Void, touch: @escaping (BoosteroidPhysicalPad, Float, Float) -> Void) {
         controller.handlerQueue = .main
-        pad.valueChangedHandler = { [weak self] pad, _ in
+        profile.valueChangedHandler = { [weak self] _, _ in
             MainActor.assumeIsolated {
-                guard let self, controller === self.controller, self.nextAlias == alias else { return }
-                self.sample(pad)
-            }
-        }
-        if let touchpad = controllerTouchpad(for: controller) {
-            self.touchpad = touchpad
-            priorTouch = touchpad.surface.valueChangedHandler
-            priorClick = touchpad.button.pressedChangedHandler
-            touchpad.surface.valueChangedHandler = { [weak self] _, x, y in
-                MainActor.assumeIsolated {
-                    guard let self, self.controller === controller, self.nextAlias == alias, self.assignedID != nil, !self.overlay else { return }
-                    self.desktop.touch(x: x, y: y)
-                }
-            }
-            touchpad.button.pressedChangedHandler = { [weak self] _, _, _ in
-                MainActor.assumeIsolated {
-                    guard let self, self.controller === controller, self.nextAlias == alias else { return }
-                    self.sample(pad)
+                if let self {
+                    changed(self)
                 }
             }
         }
-        send(["type": "controller", "action": "connected", "name": String(alias), "id": 0])
-    }
-
-    func acknowledge(name: String, id: Int) {
-        guard id > 0, assignedID == nil, controller != nil, name == String(nextAlias) else { return }
-        assignedID = id
-        if let pad = controller?.extendedGamepad {
-            keyboardSymbolChanged(pad.buttonY.sfSymbolsName)
-            sample(pad)
+        touchpad?.surface.valueChangedHandler = { [weak self] _, x, y in
+            MainActor.assumeIsolated {
+                if let self {
+                    touch(self, x, y)
+                }
+            }
+        }
+        touchpad?.button.pressedChangedHandler = { [weak self] _, _, _ in
+            MainActor.assumeIsolated {
+                if let self {
+                    changed(self)
+                }
+            }
         }
     }
 
-    func setOverlay(_ visible: Bool) {
-        guard overlay != visible else { return }
-        if visible {
-            neutralize()
+    private var axes: [Float] {
+        [profile.leftThumbstick.xAxis.value, -profile.leftThumbstick.yAxis.value, profile.leftTrigger.value,
+         profile.rightThumbstick.xAxis.value, -profile.rightThumbstick.yAxis.value, profile.rightTrigger.value]
+    }
+
+    func suppressHeldInputs() {
+        pendingMenuButton = nil
+        chordDown = profile.buttonMenu.isPressed || profile.buttonOptions?.isPressed == true
+        let dpad = profile.dpad
+        let buttons = gestures.map(\.0) + [dpad.up, dpad.right, dpad.down, dpad.left] + [touchpad?.button].compactMap { $0 }
+        suppressedButtons = Set(buttons.filter(\.isPressed).map(ObjectIdentifier.init))
+        let values = axes
+        suppressedAxes = IndexSet(values.indices.filter { abs(values[$0]) > 0.1 })
+    }
+
+    private func pressed(_ button: GCControllerButtonInput?) -> Bool {
+        guard let button else { return false }
+        let key = ObjectIdentifier(button)
+        if !button.isPressed {
+            suppressedButtons.remove(key)
+            return false
         }
-        suppressHeldButtons()
-        overlay = visible
-        pendingMenuButton = nil
+        return !suppressedButtons.contains(key)
     }
 
-    func setDesktop(_ enabled: Bool) {
-        guard desktop.enabled != enabled else { return }
-        neutralize()
-        suppressHeldButtons()
-        pendingMenuButton = nil
-        desktop.setEnabled(enabled)
+    private func activeAxes() -> [Float] {
+        var values = axes
+        for index in suppressedAxes {
+            if abs(values[index]) <= 0.1 {
+                suppressedAxes.remove(index)
+            }
+            values[index] = 0
+        }
+        return values
     }
 
-    private func suppressHeldButtons() {
-        let pad = controller?.extendedGamepad
-        suppressR3 = pad?.rightThumbstickButton?.isPressed == true
-        suppressTouchClick = touchpad?.button.isPressed == true
-        suppressA = pad?.buttonA.isPressed == true
-        suppressY = pad?.buttonY.isPressed == true
-    }
-
-    private func sample(_ pad: GCExtendedGamepad) {
-        guard let assignedID, !overlay else { return }
-        let start = pad.buttonMenu.isPressed, select = pad.buttonOptions?.isPressed == true
+    func menuChordPressed(desktop: Bool) -> Bool {
+        guard let assignedID else { return false }
+        let start = profile.buttonMenu.isPressed, select = profile.buttonOptions?.isPressed == true
         if start && select {
-            if !chordDown {
-                chordDown = true; pendingMenuButton = nil; menu()
-            }
-            return
+            guard !chordDown else { return false }
+            chordDown = true
+            pendingMenuButton = nil
+            return true
         }
         if chordDown {
             if !start, !select {
                 chordDown = false
             }
-        } else if !desktop.enabled, start || select {
+        } else if !desktop, start || select {
             pendingMenuButton = start ? 7 : 6
         } else if let button = pendingMenuButton {
             finishTap()
@@ -168,38 +268,32 @@ final class BoosteroidGamepad {
             }
             pendingMenuButton = nil
         }
-        let r3 = pad.rightThumbstickButton?.isPressed == true
-        let touchClick = touchpad?.button.isPressed == true
-        if !r3 {
-            suppressR3 = false
-        }
-        if !touchClick {
-            suppressTouchClick = false
-        }
-        if !pad.buttonA.isPressed {
-            suppressA = false
-        }
-        if !pad.buttonY.isPressed {
-            suppressY = false
-        }
-        if desktop.enabled {
-            desktop.click((r3 && !suppressR3) || (touchClick && !suppressTouchClick))
-            if pad.buttonY.isPressed, !suppressY {
-                suppressY = true
-                keyboard()
-                return
-            }
-            let axes: [Float] = [0, 0, 0, pad.rightThumbstick.xAxis.value, -pad.rightThumbstick.yAxis.value, 0]
-            state.update(id: assignedID, buttons: Array(repeating: false, count: 10), axes: axes, hat: 0).forEach(send)
+        return false
+    }
+
+    func sampleDesktop(_ desktop: BoosteroidDesktopInput, keyboard: () -> Void) {
+        guard let assignedID else { return }
+        let r3 = pressed(profile.rightThumbstickButton)
+        let touchClick = pressed(touchpad?.button)
+        desktop.click(r3 || touchClick)
+        if pressed(profile.buttonY) {
+            suppressedButtons.insert(ObjectIdentifier(profile.buttonY))
+            keyboard()
             return
         }
-        let buttons: [GCControllerButtonInput?] = [suppressA ? nil : pad.buttonA, pad.buttonB, pad.buttonX, suppressY ? nil : pad.buttonY, pad.leftShoulder, pad.rightShoulder,
-                                                   nil, nil, pad.leftThumbstickButton, suppressR3 ? nil : pad.rightThumbstickButton]
-        let hat = (pad.dpad.up.isPressed ? 1 : 0) | (pad.dpad.right.isPressed ? 2 : 0) |
-            (pad.dpad.down.isPressed ? 4 : 0) | (pad.dpad.left.isPressed ? 8 : 0)
-        let sticks = [pad.leftThumbstick.xAxis.value, -pad.leftThumbstick.yAxis.value, pad.leftTrigger.value,
-                      pad.rightThumbstick.xAxis.value, -pad.rightThumbstick.yAxis.value, pad.rightTrigger.value]
-        state.update(id: assignedID, buttons: buttons.map { $0?.isPressed == true }, axes: sticks, hat: hat).forEach(send)
+        let values = activeAxes()
+        let stick: [Float] = [0, 0, 0, values[3], values[4], 0]
+        state.update(id: assignedID, buttons: Array(repeating: false, count: 10), axes: stick, hat: 0).forEach(send)
+    }
+
+    func sampleGame() {
+        guard let assignedID else { return }
+        let pad = profile
+        let buttons: [GCControllerButtonInput?] = [pad.buttonA, pad.buttonB, pad.buttonX, pad.buttonY, pad.leftShoulder, pad.rightShoulder,
+                                                   nil, nil, pad.leftThumbstickButton, pad.rightThumbstickButton]
+        let hat = (pressed(pad.dpad.up) ? 1 : 0) | (pressed(pad.dpad.right) ? 2 : 0) |
+            (pressed(pad.dpad.down) ? 4 : 0) | (pressed(pad.dpad.left) ? 8 : 0)
+        state.update(id: assignedID, buttons: buttons.map(pressed), axes: activeAxes(), hat: hat).forEach(send)
     }
 
     private func finishTap() {
@@ -211,43 +305,24 @@ final class BoosteroidGamepad {
         replayButton = nil
     }
 
-    private func neutralize() {
-        desktop.resetPointer()
+    func neutralize() {
         finishTap()
+        pendingMenuButton = nil
         guard let assignedID else { return }
         state.update(id: assignedID, buttons: Array(repeating: false, count: 10), axes: [0, 0, 0, 0, 0, 0], hat: 0).forEach(send)
     }
 
-    private func detach() {
+    func detach() {
         neutralize()
         if let assignedID {
-            keyboardSymbolChanged(nil)
+            self.assignedID = nil
             send(["type": "controller", "action": "disconnected", "id": assignedID])
         }
         touchpad?.surface.valueChangedHandler = priorTouch
         touchpad?.button.pressedChangedHandler = priorClick
-        touchpad = nil
-        priorTouch = nil
-        priorClick = nil
         gestures.forEach { $0.0.preferredSystemGestureState = $0.1 }
-        gestures.removeAll()
-        controller?.extendedGamepad?.valueChangedHandler = priorHandler
-        if let priorQueue {
-            controller?.handlerQueue = priorQueue
-        }
-        priorHandler = nil
-        priorQueue = nil
-        controller = nil
-        assignedID = nil
-        state = BoosteroidPadState()
-        pendingMenuButton = nil
-        chordDown = false
-    }
-
-    func stop() {
-        observers.forEach(NotificationCenter.default.removeObserver)
-        observers.removeAll()
-        detach()
+        profile.valueChangedHandler = priorHandler
+        controller.handlerQueue = priorQueue
     }
 }
 

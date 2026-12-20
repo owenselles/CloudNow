@@ -23,6 +23,12 @@ The player uses the TV queue and token-only V2 start, a native WebSocket for con
 
 While connecting, CloudNow displays save-loading progress when the gateway supplies it. Each percentage increase renews the 30-second wait for video. If loading stalls, the existing session remains available for recovery.
 
+## Local multiplayer
+
+Choose a game that supports local multiplayer on one PC. Pair each controller separately with Apple TV and use the game's own controls to join. CloudNow registers up to four extended controllers on the same stream. A fifth waits until a slot opens. The gateway assigns each controller an ID, and the game determines player order and how many players can join. Four-controller routing has been tested with simulated devices. Live multiplayer on Apple TV still needs verification.
+
+Any player can open the pause menu using both menu buttons on their own controller. This releases all players' game inputs. After closing the menu, release held buttons and center the sticks before resuming. In **Keyboard & Mouse** mode, the first registered controller with a server ID controls the pointer and keyboard. If it disconnects, the next registered controller with an ID takes over.
+
 ## Using a desktop launcher
 
 If Steam opens on its desktop screen, press Back on the Siri Remote or Share + Options on a DualShock 4. Choose **Keyboard & Mouse**. Move the cursor with the right stick and press R3 to click. On a DualShock 4 or DualSense you can also slide a finger on the touchpad and press the pad to click or drag. The gateway controls cursor visibility.
