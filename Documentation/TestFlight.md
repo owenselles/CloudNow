@@ -226,6 +226,28 @@ cleans up the temporary candidate branch.
    and install the single combined build after Apple approves it. Review and
    merge the original pull requests through the normal PR process.
 
+### Beta runner availability
+
+Beta uses Intel Macs (`macos-26-intel`) with Xcode 26.6 for both CodeQL scans, lint, the
+unsigned tvOS device archive, and protected signing and upload. The tvOS
+simulator tests run on Apple Silicon (`macos-26`) because the
+[pinned WebRTC framework](https://github.com/livekit/webrtc-xcframework/blob/883f7f39f0733be564eb033d7fa6ce10960f7b7e/README.md#binaries-included)
+ships only an arm64 tvOS simulator binary. Stable and ordinary PR checks keep
+their existing runners.
+
+If GitHub confirms it could not assign a runner to one or more worker jobs
+and every other validation passed, the coordinator waits one minute and
+dispatches one fresh worker. Both workers share the 150-minute wait limit.
+The coordinator rechecks the temporary branch, pins the same commit, version
+and build number, and requires all checks and artifacts from the new worker.
+Both worker links appear in the coordinator log.
+
+Manual cancellations, failed test steps, missing evidence of a runner shortage,
+and failures outside the worker stop the release. Signing and upload never
+retry automatically. If capacity remains unavailable, start a new **Beta
+Release** run when it returns. A failure before upload leaves the build number
+unused by that run.
+
 ### Dedicated beta CodeQL gate
 
 Every Beta release runs standalone CodeQL CLI scans for Swift, Python, and

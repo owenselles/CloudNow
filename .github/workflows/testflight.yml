@@ -219,7 +219,7 @@ jobs:
             inputs.archive_id != '' && inputs.archive_sha256 != '')) &&
           ((github.actor == 'owenselles' && github.actor_id == '16057141') ||
            (github.actor == 'aarikmudgal' && github.actor_id == '29233905')) }}
-    runs-on: macos-26
+    runs-on: ${{ needs.authorize.outputs.mode == 'beta' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 360
     environment: testflight
     concurrency:

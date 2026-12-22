@@ -36,10 +36,16 @@ ARCHIVE_LIMIT = 2 * 1024**3
 MANIFEST_LIMIT = 1024**2
 WAIT_SECONDS = 150 * 60
 POLL_SECONDS = 20
+RETRY_DELAY_SECONDS = 60
+NO_RUNNER = "The job was not acquired by Runner of type hosted even after multiple attempts"
 
 
 class WorkerError(Exception):
     pass
+
+
+class RunnerUnavailable(WorkerError):
+    """GitHub could not assign a runner and no validation step failed."""
 
 
 def identifier(value):
@@ -131,11 +137,33 @@ def validate_run(run, run_id, workflow_id, branch, source_sha):
         raise WorkerError("Dispatched worker identity, branch, commit or attempt does not match the release.")
 
 
-def validate_jobs(jobs):
+def runner_unavailable(job):
+    # A queued job can also be cancelled by a person. Require GitHub's own
+    # allocation error on the unstarted job before dispatching another worker.
+    if (job.get("conclusion") not in ("cancelled", "failure")
+            or job.get("runner_id") != 0 or job.get("runner_name") != "" or job.get("steps") != []):
+        return False
+    job_id = identifier(str(job.get("id")))
+    annotations = api(f"check-runs/{job_id}/annotations?per_page=100")
+    failures = [item.get("message") for item in annotations if item.get("annotation_level") == "failure"]
+    return failures == [NO_RUNNER]
+
+
+def validate_jobs(jobs, conclusion):
     if len(jobs) != len(JOBS) or {job.get("name") for job in jobs} != JOBS:
         raise WorkerError("Dispatched worker did not report the expected validation jobs.")
-    if any(job.get("status") != "completed" or job.get("conclusion") != "success" for job in jobs):
-        raise WorkerError("One or more required beta worker jobs did not succeed.")
+    if any(job.get("status") != "completed" for job in jobs):
+        raise WorkerError("The beta worker reported unfinished validation jobs.")
+    failed = {job["name"]: job for job in jobs if job.get("conclusion") != "success"}
+    if conclusion == "success" and not failed:
+        return
+    blocked = failed.keys() - {"handoff"}
+    if (conclusion == "failure" and blocked and "authorize" not in blocked
+            and failed.get("handoff", {}).get("conclusion") == "skipped"
+            and all(runner_unavailable(failed[name]) for name in sorted(blocked))):
+        raise RunnerUnavailable(f"GitHub could not assign hosted runners for {', '.join(sorted(blocked))}.")
+    details = f" Unsuccessful jobs: {', '.join(sorted(failed))}." if failed else ""
+    raise WorkerError(f"Dispatched beta worker did not succeed.{details}")
 
 
 def validate_artifact(metadata, artifact_id, name, run_id, branch, source_sha, limit, expected_digest=None):
@@ -257,8 +285,7 @@ def cancel_worker(run_id, workflow_id, branch, source_sha):
         api(f"actions/runs/{run_id}/cancel", "POST")
 
 
-def wait_for_worker(run_id, workflow_id, branch, source_sha):
-    deadline = time.monotonic() + WAIT_SECONDS
+def wait_for_worker(run_id, workflow_id, branch, source_sha, deadline):
     previous_status = None
     while time.monotonic() < deadline:
         run = api(f"actions/runs/{run_id}")
@@ -268,10 +295,8 @@ def wait_for_worker(run_id, workflow_id, branch, source_sha):
             print(f"Beta worker {run_id} status: {status}", flush=True)
             previous_status = status
         if status == "completed":
-            if run.get("conclusion") != "success":
-                raise WorkerError("Dispatched beta worker did not succeed.")
             jobs = api_pages(f"actions/runs/{run_id}/attempts/1/jobs", "jobs")
-            validate_jobs(jobs)
+            validate_jobs(jobs, run.get("conclusion"))
             return
         time.sleep(POLL_SECONDS)
     raise WorkerError("Timed out waiting for the dispatched beta worker.")
@@ -320,35 +345,49 @@ def coordinator_context():
     return parent_id, f"feat/beta-{parent_id}", base_sha, source_sha
 
 
-def dispatch():
-    parent_id, branch, base_sha, source_sha = coordinator_context()
-    workflow_id = get_worker_workflow_id()
+def dispatch_worker(workflow_id, branch, inputs, previous_id):
     ref = api(f"git/ref/heads/{branch}")
     target = ref.get("object") or {}
-    if ref.get("ref") != f"refs/heads/{branch}" or target.get("type") != "commit" or target.get("sha") != source_sha:
+    if (ref.get("ref") != f"refs/heads/{branch}" or target.get("type") != "commit"
+            or target.get("sha") != inputs["source_sha"]):
         raise WorkerError("Temporary integration ref does not match the pinned commit.")
-    version, build_number = os.environ["VERSION"], os.environ["BUILD_NUMBER"]
-    response = api(f"actions/workflows/{workflow_id}/dispatches", "POST", {
-        "ref": branch, "inputs": {"parent_run_id": str(parent_id), "base_sha": base_sha,
-                                  "source_sha": source_sha, "version": version, "build_number": build_number},
-    })
+    response = api(f"actions/workflows/{workflow_id}/dispatches", "POST", {"ref": branch, "inputs": inputs})
     run_id = (response or {}).get("workflow_run_id")
-    if type(run_id) is not int or run_id < 1 or run_id == parent_id:
+    if type(run_id) is not int or run_id < 1 or run_id in (int(inputs["parent_run_id"]), previous_id):
         raise WorkerError("GitHub did not return the dispatched beta worker run ID.")
     write_output("worker_run_id", run_id)
     print(f"Beta worker: https://github.com/{REPOSITORY}/actions/runs/{run_id}", flush=True)
+    return run_id
 
-    try:
-        wait_for_worker(run_id, workflow_id, branch, source_sha)
-        directory = Path(os.environ["RUNNER_TEMP"]) / "beta-worker"
-        directory.mkdir()
-        verify_handoff(run_id, parent_id, branch, base_sha, source_sha, version, build_number, directory)
-    except (Exception, KeyboardInterrupt):
+
+def dispatch():
+    parent_id, branch, base_sha, source_sha = coordinator_context()
+    workflow_id = get_worker_workflow_id()
+    version, build_number = os.environ["VERSION"], os.environ["BUILD_NUMBER"]
+    inputs = {"parent_run_id": str(parent_id), "base_sha": base_sha, "source_sha": source_sha,
+              "version": version, "build_number": build_number}
+    deadline = time.monotonic() + WAIT_SECONDS
+    run_id = None
+    for attempt in range(2):
+        run_id = dispatch_worker(workflow_id, branch, inputs, run_id)
         try:
-            cancel_worker(run_id, workflow_id, branch, source_sha)
-        except (WorkerError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
-            print("::warning::Could not cancel the identified beta worker.", file=sys.stderr)
-        raise
+            wait_for_worker(run_id, workflow_id, branch, source_sha, deadline)
+            directory = Path(os.environ["RUNNER_TEMP"]) / "beta-worker"
+            directory.mkdir()
+            verify_handoff(run_id, parent_id, branch, base_sha, source_sha, version, build_number, directory)
+            return
+        except RunnerUnavailable as error:
+            if attempt or time.monotonic() + RETRY_DELAY_SECONDS >= deadline:
+                raise
+            print(f"::warning::{error} Dispatching one fresh worker for the same commit "
+                  f"in {RETRY_DELAY_SECONDS} seconds.", flush=True)
+            time.sleep(RETRY_DELAY_SECONDS)
+        except (Exception, KeyboardInterrupt):
+            try:
+                cancel_worker(run_id, workflow_id, branch, source_sha)
+            except (WorkerError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+                print("::warning::Could not cancel the identified beta worker.", file=sys.stderr)
+            raise
 
 
 def cancel():

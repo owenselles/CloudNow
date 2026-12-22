@@ -123,6 +123,7 @@ jobs:
     timeout-minutes: 180
     permissions:
       actions: write
+      checks: read
       contents: read
     outputs:
       worker_run_id: ${{ steps.dispatch.outputs.worker_run_id }}
