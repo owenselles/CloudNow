@@ -993,6 +993,24 @@ final class CloudNowUITests: XCTestCase {
 
         selectTab(app.buttons["Settings"], movingRight: 2)
         XCTAssertTrue(element("boosteroid.settings.resolution", in: app).waitForExistence(timeout: 4))
+        XCTAssertTrue(element("boosteroid.settings.codec", in: app).waitForExistence(timeout: 4))
+        // tvOS gives focus to the Form cell surrounding the navigation link.
+        let bitrate = app.cells.containing(.button, identifier: "boosteroid.settings.bitrate").firstMatch
+        XCTAssertTrue(bitrate.waitForExistence(timeout: 4))
+        focusAndSelect(bitrate, directions: [.down, .up], pressesPerDirection: 8)
+        let automatic = element("boosteroid.bitrate.automatic", in: app)
+        let manual = element("boosteroid.bitrate.value", in: app)
+        XCTAssertTrue(automatic.waitForExistence(timeout: 4))
+        let wasManual = manual.exists
+        focusAndSelect(automatic, directions: [.up], pressesPerDirection: 4)
+        XCTAssertTrue(wasManual ? manual.waitForNonExistence(timeout: 3) : manual.waitForExistence(timeout: 3))
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(bitrate.waitForExistence(timeout: 4))
+        focusAndSelect(bitrate, directions: [.down, .up], pressesPerDirection: 8)
+        XCTAssertTrue(automatic.waitForExistence(timeout: 4))
+        XCTAssertEqual(manual.exists, wasManual)
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(bitrate.waitForExistence(timeout: 4))
         XCTAssertTrue(element("boosteroid.settings.rumble", in: app).waitForExistence(timeout: 4))
         XCTAssertTrue(element("boosteroid.settings.rumble-power", in: app).waitForExistence(timeout: 4))
         focusAndSelect(labelContaining: "Switch to Xbox Cloud Gaming", in: app, directions: [.down, .up], pressesPerDirection: 8)
