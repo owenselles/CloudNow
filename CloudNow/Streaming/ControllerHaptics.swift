@@ -31,6 +31,8 @@ final nonisolated class ControllerHaptics: @unchecked Sendable {
     private let queue: DispatchQueue
     private let strongMotor: Motor?
     private let weakMotor: Motor?
+    /// Rumble path for bridged controllers that have no `GCDeviceHaptics`, such as Steam Controllers.
+    private let rumbleOutput: (any ControllerRumbleOutput)?
 
     /// User-controlled rumble power (mirrors StreamSettings.rumbleIntensity).
     private var intensityScale: Float = 1.0
@@ -38,7 +40,19 @@ final nonisolated class ControllerHaptics: @unchecked Sendable {
     /// Perceptual gamma applied to raw magnitudes; <1 boosts subtle low-end rumble.
     private static let intensityCurveExponent: Float = 0.5
 
-    init?(controller: GCController) {
+    init?(controller: GCController, registry: BridgedControllerRegistry = .shared) {
+        if let rumbleOutput = GameControllerDirectory.rumbleOutput(for: controller, registry: registry) {
+            queue = DispatchQueue(
+                label: "com.cloudnow.controller-haptics.\(ObjectIdentifier(controller).hashValue)",
+                qos: .userInteractive
+            )
+            strongMotor = nil
+            weakMotor = nil
+            self.rumbleOutput = rumbleOutput
+            return
+        }
+        rumbleOutput = nil
+
         guard let haptics = controller.haptics else {
             hapticsLog.warning("[Rumble] controller has NO haptics")
             return nil
@@ -73,6 +87,13 @@ final nonisolated class ControllerHaptics: @unchecked Sendable {
     func setMotors(strong: UInt16, weak: UInt16) {
         queue.async { [weak self] in
             guard let self else { return }
+            if let rumbleOutput {
+                rumbleOutput.setRumble(
+                    lowFrequency: Self.scaledMagnitude(strong, scale: intensityScale),
+                    highFrequency: Self.scaledMagnitude(weak, scale: intensityScale)
+                )
+                return
+            }
             if let strongMotor {
                 apply(strong, to: strongMotor)
             }
@@ -91,6 +112,7 @@ final nonisolated class ControllerHaptics: @unchecked Sendable {
     func stop() {
         queue.async { [weak self] in
             guard let self else { return }
+            rumbleOutput?.setRumble(lowFrequency: 0, highFrequency: 0)
             stop(strongMotor)
             stop(weakMotor)
         }
@@ -98,9 +120,16 @@ final nonisolated class ControllerHaptics: @unchecked Sendable {
 
     func cleanup() {
         queue.async { [self] in
+            rumbleOutput?.setRumble(lowFrequency: 0, highFrequency: 0)
             cleanup(strongMotor)
             cleanup(weakMotor)
         }
+    }
+
+    /// Applies the user's Rumble Power to a raw magnitude for controllers that take XInput values.
+    static func scaledMagnitude(_ magnitude: UInt16, scale: Float) -> UInt16 {
+        guard magnitude > 0, scale > 0 else { return 0 }
+        return UInt16(min(Float(magnitude) * scale, Float(UInt16.max)))
     }
 
     private static func makeMotor(

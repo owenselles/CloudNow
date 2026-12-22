@@ -210,6 +210,8 @@ enum L10nMS {
         "controller": "Pengawal",
         "deadzone": "Zon mati",
         "deadzone_description": "Tingkatkan jika pengawal anda melayang ketika rehat. Lalai: 15%.",
+        "steam_controller": "Steam Controller",
+        "steam_controller_description": "Sambungkan Steam Controller (model 2026) melalui Bluetooth. Apple TV akan meminta akses Bluetooth pada kali pertama.",
         "controller_rumble": "Getaran Pengawal",
         "controller_rumble_description": "Getarkan pengawal yang disokong semasa penstriman. Digunakan pada sesi seterusnya.",
         "controller_rumble_intensity": "Kekuatan Getaran",

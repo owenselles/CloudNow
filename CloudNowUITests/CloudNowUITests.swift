@@ -1962,7 +1962,9 @@ final class CloudNowUITests: XCTestCase {
 
     @MainActor
     func testControllerSettingsUseTheSameCloudNowRowsInBothModes() {
-        let geForceNowApp = makeApp()
+        // Pin the device-level Steam Controller setting so a previous run cannot leave it on.
+        let steamControllerOff = ["-cloudnow.input.steamController.enabled.v1", "0"]
+        let geForceNowApp = makeApp(extraArguments: steamControllerOff)
         geForceNowApp.launch()
         openSettings(in: geForceNowApp)
         XCTAssertTrue(
@@ -1979,12 +1981,17 @@ final class CloudNowUITests: XCTestCase {
         let rumbleLabel = geForceNowRumble.label
         XCTAssertTrue(geForceNowIntensity.label.hasSuffix("×"))
         XCTAssertTrue(geForceNowDeadzone.label.hasSuffix("%"))
+        let geForceNowSteamController = geForceNowApp.switches["settings.steam-controller"]
+        XCTAssertTrue(geForceNowSteamController.waitForExistence(timeout: 3))
+        XCTAssertEqual(geForceNowSteamController.value as? String, "0")
+        let steamControllerLabel = geForceNowSteamController.label
+        XCTAssertTrue(steamControllerLabel.contains("Steam Controller"))
         geForceNowApp.terminate()
 
         let xboxApp = makeApp(extraArguments: [
             "--cloudnow-ui-service-chooser",
             "--cloudnow-ui-xbox-configured",
-        ])
+        ] + steamControllerOff)
         xboxApp.launch()
         let xboxChoice = xboxApp.buttons["Xbox Cloud Gaming"]
         XCTAssertTrue(xboxChoice.waitForExistence(timeout: 8))
@@ -2010,6 +2017,10 @@ final class CloudNowUITests: XCTestCase {
         XCTAssertEqual(xboxRumble.label, rumbleLabel)
         XCTAssertTrue(xboxIntensity.label.hasSuffix("%"))
         XCTAssertTrue(xboxDeadzone.label.hasSuffix("%"))
+        let xboxSteamController = xboxApp.switches["settings.steam-controller"]
+        XCTAssertTrue(xboxSteamController.waitForExistence(timeout: 3))
+        XCTAssertEqual(xboxSteamController.value as? String, "0")
+        XCTAssertEqual(xboxSteamController.label, steamControllerLabel)
     }
 
     @MainActor

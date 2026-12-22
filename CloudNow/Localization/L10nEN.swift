@@ -208,6 +208,8 @@ enum L10nEN {
         "controller": "Controller",
         "deadzone": "Deadzone",
         "deadzone_description": "Increase if your controller drifts at rest. Default: 15%.",
+        "steam_controller": "Steam Controller",
+        "steam_controller_description": "Connect a Steam Controller (2026 model) over Bluetooth. Apple TV asks for Bluetooth access the first time.",
         "controller_rumble": "Controller Rumble",
         "controller_rumble_description": "Vibrate supported controllers during streams. Applies to the next session.",
         "controller_rumble_intensity": "Rumble Power",

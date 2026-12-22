@@ -210,6 +210,8 @@ enum L10nNB {
         "controller": "Kontroller",
         "deadzone": "Dødsone",
         "deadzone_description": "Øk hvis kontrolleren driver når den står stille. Standard: 15%.",
+        "steam_controller": "Steam Controller",
+        "steam_controller_description": "Kobler til en Steam Controller (2026-modell) via Bluetooth. Apple TV ber om Bluetooth-tilgang første gang.",
         "controller_rumble": "Kontrollervibrasjon",
         "controller_rumble_description": "Vibrer støttede kontrollere under strømming. Gjelder fra neste økt.",
         "controller_rumble_intensity": "Vibrasjonsstyrke",

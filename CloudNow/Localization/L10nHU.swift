@@ -184,6 +184,8 @@ enum L10nHU {
         "controller": "Vezérlő",
         "deadzone": "Halott zóna",
         "deadzone_description": "Növelje, ha a vezérlő nyugalomban driftel. Alapértelmezett: 15%.",
+        "steam_controller": "Steam Controller",
+        "steam_controller_description": "Steam Controller (2026-os modell) csatlakoztatása Bluetooth-on. Az Apple TV az első alkalommal Bluetooth-hozzáférést kér.",
         "controller_rumble": "Kontrollerrezgés",
         "controller_rumble_description": "A támogatott kontrollerek rezegtetése streamelés közben. A következő munkamenettől érvényes.",
         "controller_rumble_intensity": "Rezgés erőssége",

@@ -184,6 +184,8 @@ enum L10nHR {
         "controller": "Upravljač",
         "deadzone": "Mrtva zona",
         "deadzone_description": "Povećajte ako se upravljač pomiče dok miruje. Zadano: 15%.",
+        "steam_controller": "Steam Controller",
+        "steam_controller_description": "Povezuje Steam Controller (model iz 2026.) putem Bluetootha. Apple TV prvi put traži pristup Bluetoothu.",
         "controller_rumble": "Vibracija kontrolera",
         "controller_rumble_description": "Vibriraj podržane kontrolere tijekom streamanja. Primjenjuje se od sljedeće sesije.",
         "controller_rumble_intensity": "Jačina vibracije",

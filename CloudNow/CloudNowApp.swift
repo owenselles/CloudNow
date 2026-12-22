@@ -14,6 +14,7 @@ struct CloudNowApp: App {
     @State private var providerCoordinator: CloudGamingProviderCoordinator
     @State private var xboxAuthManager: XboxAuthManager
     @State private var cloudSessionCoordinator = CloudSessionCoordinator()
+    @State private var steamControllerSupport = SteamControllerSupport()
     @State private var hasRestoredApplicationState = false
     private let xboxEnvironment: XboxCloudEnvironment
     #if DEBUG
@@ -142,6 +143,10 @@ struct CloudNowApp: App {
                 #endif
             }
             .environment(cloudSessionCoordinator)
+            .environment(steamControllerSupport)
+            .task {
+                steamControllerSupport.activate()
+            }
             .environment(
                 \.layoutDirection,
                 L10n.isRightToLeft ? .rightToLeft : .leftToRight

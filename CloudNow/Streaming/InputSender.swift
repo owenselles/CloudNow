@@ -773,7 +773,7 @@ final nonisolated class InputSender: @unchecked Sendable {
             guard sampler == nil else { return }
             isRunning = true
             registerControllerNotifications()
-            GCController.controllers().forEach(attachController)
+            GameControllerDirectory.controllers().forEach(attachController)
             GCMouse.mice().forEach(setupMouseHandlers)
 
             advertiseHaptics(rumbleEnabled && !haptics.isEmpty)
@@ -815,6 +815,7 @@ final nonisolated class InputSender: @unchecked Sendable {
             GCMouse.mice().forEach(clearMouseHandlers)
             extendedControllers.removeAll()
             microControllers.removeAll()
+            GameControllerDirectory.bridgedControllers().forEach(releaseBridgedHandlerQueue)
             controllerSlots.removeAll()
             sonySlots.removeAll()
             sonyAttachTokens.removeAll()
@@ -1822,19 +1823,22 @@ final nonisolated class InputSender: @unchecked Sendable {
                 self?.setupMouseHandlers(for: mouse)
             }
         }
-        observations = [
-            center.addObserver(forName: .GCControllerDidConnect, object: nil, queue: nil) { [weak self] note in
+        let controllerObservations = GameControllerDirectory.didConnectNotifications.map { name in
+            center.addObserver(forName: name, object: nil, queue: nil) { [weak self] note in
                 guard let controller = note.object as? GCController else { return }
                 self?.inputQueue.async { [weak self] in
                     self?.attachController(controller)
                 }
-            },
-            center.addObserver(forName: .GCControllerDidDisconnect, object: nil, queue: nil) { [weak self] note in
+            }
+        } + GameControllerDirectory.didDisconnectNotifications.map { name in
+            center.addObserver(forName: name, object: nil, queue: nil) { [weak self] note in
                 guard let controller = note.object as? GCController else { return }
                 self?.inputQueue.async { [weak self] in
                     self?.detachController(controller)
                 }
-            },
+            }
+        }
+        observations = controllerObservations + [
             center.addObserver(forName: .GCMouseDidConnect, object: nil, queue: nil, using: attachMouse),
             center.addObserver(forName: .GCMouseDidBecomeCurrent, object: nil, queue: nil, using: attachMouse),
             center.addObserver(forName: .GCMouseDidDisconnect, object: nil, queue: nil) { [weak self] note in
@@ -1852,7 +1856,7 @@ final nonisolated class InputSender: @unchecked Sendable {
     }
 
     private func resyncConnectedDevices() {
-        let connected = GCController.controllers()
+        let connected = GameControllerDirectory.controllers()
         let stale = (extendedControllers + microControllers).filter { existing in
             !connected.contains(where: { $0 === existing })
         }
@@ -1991,6 +1995,7 @@ final nonisolated class InputSender: @unchecked Sendable {
     private func detachController(_ controller: GCController) {
         clearControllerHandlers(controller)
         controller.playerIndex = .indexUnset
+        releaseBridgedHandlerQueue(controller)
         let id = ObjectIdentifier(controller)
         if let slot = controllerSlots.removeValue(forKey: id) {
             let wasSony = sonySlots.contains(slot)
@@ -2021,6 +2026,18 @@ final nonisolated class InputSender: @unchecked Sendable {
         } else {
             microControllers.removeAll { $0 === controller }
         }
+    }
+
+    /// Moves a bridged controller off this sender's queue so the controller never keeps the
+    /// queue of a stopped sender as its only owner. A newer sender that already took the
+    /// controller over keeps it. System controllers are unchanged.
+    private func releaseBridgedHandlerQueue(_ controller: GCController) {
+        guard controller.handlerQueue === inputQueue,
+              GameControllerDirectory.isBridged(controller)
+        else {
+            return
+        }
+        controller.handlerQueue = .main
     }
 
     private var firstFreeSlot: Int? {

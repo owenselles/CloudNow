@@ -210,6 +210,8 @@ enum L10nPTPT {
         "controller": "Comando",
         "deadzone": "Zona morta",
         "deadzone_description": "Aumente se o comando derivar em repouso. Predefinição: 15%.",
+        "steam_controller": "Steam Controller",
+        "steam_controller_description": "Liga um Steam Controller (modelo de 2026) por Bluetooth. A Apple TV pede acesso ao Bluetooth na primeira vez.",
         "controller_rumble": "Vibração do comando",
         "controller_rumble_description": "Faz vibrar os comandos compatíveis durante as transmissões. Aplica-se à sessão seguinte.",
         "controller_rumble_intensity": "Intensidade da vibração",

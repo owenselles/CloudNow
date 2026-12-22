@@ -207,6 +207,8 @@ enum L10nPTBR {
         "controller": "Controle",
         "deadzone": "Zona morta",
         "deadzone_description": "Aumente se o controle estiver se movendo sozinho. Padrão: 15%.",
+        "steam_controller": "Steam Controller",
+        "steam_controller_description": "Conecta um Steam Controller (modelo 2026) por Bluetooth. A Apple TV pede acesso ao Bluetooth na primeira vez.",
         "controller_rumble": "Vibração do controle",
         "controller_rumble_description": "Faz os controles compatíveis vibrarem durante as transmissões. Aplica-se à próxima sessão.",
         "controller_rumble_intensity": "Intensidade da vibração",

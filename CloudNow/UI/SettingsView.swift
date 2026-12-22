@@ -273,6 +273,7 @@ private struct CloudNowAdjustableControllerRow: View {
 }
 
 struct CloudNowControllerSettingsSection<AdditionalContent: View>: View {
+    @Environment(SteamControllerSupport.self) private var steamControllerSupport: SteamControllerSupport?
     @Binding var rumbleEnabled: Bool
     @Binding var rumbleIntensity: Double
     @Binding var controllerDeadzone: Double
@@ -328,6 +329,20 @@ struct CloudNowControllerSettingsSection<AdditionalContent: View>: View {
                 policy: policy,
                 valueKind: .deadzone
             )
+
+            if let steamControllerSupport {
+                let isSteamControllerEnabled = steamControllerSupport.isEnabled
+                Toggle(isOn: Binding(
+                    get: { isSteamControllerEnabled },
+                    set: { steamControllerSupport.setEnabled($0) }
+                )) {
+                    CloudNowSettingLabel(
+                        title: L10n.text("steam_controller"),
+                        description: L10n.text("steam_controller_description")
+                    )
+                }
+                .accessibilityIdentifier("settings.steam-controller")
+            }
 
             additionalContent
         } header: {
@@ -2164,7 +2179,7 @@ private struct TextInputTriggerSequenceCaptureView: View {
         lastDetectedSequence = nil
         validationMessage = nil
         let event = captureState.start(
-            with: controllerReadings(from: GCController.controllers())
+            with: controllerReadings(from: GameControllerDirectory.controllers())
         )
         handleCaptureEvent(event)
     }
@@ -2263,7 +2278,7 @@ private struct TextInputTriggerSequenceCaptureView: View {
                 return
             }
 
-            let controllers = GCController.controllers()
+            let controllers = GameControllerDirectory.controllers()
             let previousPinnedControllerID = captureState.pinnedControllerID
             gestureClaims.synchronize(
                 with: controllers,

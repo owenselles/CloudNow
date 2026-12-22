@@ -177,6 +177,8 @@ enum L10nFR {
         "controller": "Manette",
         "deadzone": "Zone morte",
         "deadzone_description": "Augmentez si votre manette dérive au repos. Par défaut : 15 %.",
+        "steam_controller": "Steam Controller",
+        "steam_controller_description": "Connecte une manette Steam Controller (modèle 2026) en Bluetooth. L’Apple TV demande l’accès au Bluetooth la première fois.",
         "controller_rumble": "Vibration de la manette",
         "controller_rumble_description": "Fait vibrer les manettes compatibles pendant les sessions de jeu. S’applique à la prochaine session.",
         "controller_rumble_intensity": "Intensité des vibrations",

@@ -139,6 +139,40 @@ layouts. See [GeForce NOW input](GeForceNOW.md#input) for the verified layouts,
 character handling, and replay limits. Existing physical keyboard input is
 unaffected.
 
+## Steam Controller
+
+CloudNow can connect a 2026 Steam Controller over Bluetooth. Apple TV has no
+USB port for the Steam Controller Puck, and tvOS does not recognize the
+controller as a game controller on its own, so CloudNow connects to it
+directly.
+
+1. Open **Settings > Controller** for either provider and turn on **Steam
+   Controller**. The setting is shared by both providers. The first time, tvOS
+   asks for Bluetooth access; allow it.
+2. Put the controller in Bluetooth pairing mode. Valve's Steam Controller
+   support page lists the button combination.
+3. Accept the pairing request if Apple TV shows one.
+
+CloudNow looks for controllers in pairing mode for 20 seconds when the setting
+is turned on, and when CloudNow starts or returns to the foreground without a
+connected Steam Controller. After pairing, it reconnects to the controller
+automatically while CloudNow is open, including after the controller turns off
+and on. To pair an additional Steam Controller, turn the setting off and on.
+
+The controller then works like any other controller in both providers,
+including rumble. Buttons map by position: A, B, X, Y, bumpers, triggers,
+sticks and stick clicks, and the D-pad keep their usual roles. The Menu button
+acts as Start and the View button as Back/Options. The Steam button, trackpads,
+gyro, back grip buttons, and Quick Access button are not sent to games. While
+CloudNow is open, it turns off the controller's
+built-in mouse and keyboard mode; the controller restores it a few seconds after
+you leave CloudNow.
+
+Bluetooth adds more latency than Valve's USB puck, and CloudNow cannot use the
+puck on Apple TV. The 2015 Steam Controller uses a different protocol and is not
+supported. Browsing CloudNow menus still uses the Siri Remote or another
+controller for focus movement; the Steam Controller's bumpers switch tabs.
+
 ## Supported tvOS interface locales
 
 CloudNow supports the interface locale identifiers below. Rows group related

@@ -210,6 +210,8 @@ enum L10nTR {
         "controller": "Kumanda",
         "deadzone": "Ölü bölge",
         "deadzone_description": "Kumanda boşta sürükleniyorsa artırın. Varsayılan: %15.",
+        "steam_controller": "Steam Controller",
+        "steam_controller_description": "Steam Controller'ı (2026 modeli) Bluetooth ile bağlar. Apple TV ilk seferde Bluetooth erişimi ister.",
         "controller_rumble": "Kumanda titreşimi",
         "controller_rumble_description": "Desteklenen kumandaları yayın sırasında titreştirir. Sonraki oturumda uygulanır.",
         "controller_rumble_intensity": "Titreşim gücü",

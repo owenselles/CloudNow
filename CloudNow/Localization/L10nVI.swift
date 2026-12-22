@@ -210,6 +210,8 @@ enum L10nVI {
         "controller": "Bộ điều khiển",
         "deadzone": "Vùng chết",
         "deadzone_description": "Tăng nếu bộ điều khiển bị trôi khi nghỉ. Mặc định: 15%.",
+        "steam_controller": "Steam Controller",
+        "steam_controller_description": "Kết nối Steam Controller (mẫu 2026) qua Bluetooth. Apple TV sẽ yêu cầu quyền truy cập Bluetooth trong lần đầu tiên.",
         "controller_rumble": "Rung tay cầm",
         "controller_rumble_description": "Rung tay cầm được hỗ trợ trong khi truyền phát. Áp dụng từ phiên tiếp theo.",
         "controller_rumble_intensity": "Cường độ rung",

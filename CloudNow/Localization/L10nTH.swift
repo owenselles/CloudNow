@@ -210,6 +210,8 @@ enum L10nTH {
         "controller": "คอนโทรลเลอร์",
         "deadzone": "Deadzone",
         "deadzone_description": "เพิ่มหากคอนโทรลเลอร์ของคุณลอยเมื่อไม่ได้ใช้งาน ค่าเริ่มต้น: 15%",
+        "steam_controller": "Steam Controller",
+        "steam_controller_description": "เชื่อมต่อ Steam Controller (รุ่นปี 2026) ผ่าน Bluetooth โดย Apple TV จะขอสิทธิ์เข้าถึง Bluetooth ในครั้งแรก",
         "controller_rumble": "การสั่นของคอนโทรลเลอร์",
         "controller_rumble_description": "สั่นคอนโทรลเลอร์ที่รองรับระหว่างการสตรีม มีผลในเซสชันถัดไป",
         "controller_rumble_intensity": "ความแรงของการสั่น",

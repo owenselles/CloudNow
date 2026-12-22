@@ -181,6 +181,8 @@ enum L10nKO {
         "controller": "컨트롤러",
         "deadzone": "데드존",
         "deadzone_description": "컨트롤러가 가만히 있을 때 드리프트하면 늘리세요. 기본값: 15%.",
+        "steam_controller": "Steam 컨트롤러",
+        "steam_controller_description": "Bluetooth로 Steam 컨트롤러(2026년 모델)를 연결합니다. 처음에는 Apple TV가 Bluetooth 접근 권한을 요청합니다.",
         "controller_rumble": "컨트롤러 진동",
         "controller_rumble_description": "스트리밍 중 지원되는 컨트롤러를 진동시킵니다. 다음 세션부터 적용됩니다.",
         "controller_rumble_intensity": "진동 강도",

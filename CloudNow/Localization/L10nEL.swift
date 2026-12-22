@@ -180,6 +180,8 @@ enum L10nEL {
         "controller": "Χειριστήριο",
         "deadzone": "Νεκρή ζώνη",
         "deadzone_description": "Αυξήστε το αν το χειριστήριο μετακινείται όταν είναι ακίνητο. Προεπιλογή: 15%.",
+        "steam_controller": "Steam Controller",
+        "steam_controller_description": "Συνδέει ένα Steam Controller (μοντέλο 2026) μέσω Bluetooth. Η Apple TV ζητά πρόσβαση στο Bluetooth την πρώτη φορά.",
         "controller_rumble": "Δόνηση χειριστηρίου",
         "controller_rumble_description": "Δόνηση υποστηριζόμενων χειριστηρίων κατά τη ροή. Ισχύει από την επόμενη συνεδρία.",
         "controller_rumble_intensity": "Ισχύς δόνησης",
