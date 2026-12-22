@@ -1,6 +1,6 @@
 # Boosteroid on Apple TV
 
-Boosteroid is selectable in Debug and Release builds. The Release build supports manual testing on Apple TV, from phone QR sign-in through session teardown. Live gameplay and delivered quality are pending manual verification.
+Boosteroid is selectable in Debug and Release builds. The Release build supports manual testing on Apple TV, from phone QR sign-in through session teardown. The device checks below describe the settings tested so far.
 
 ## From the chooser to a game
 
@@ -14,14 +14,32 @@ Search or refresh the library, select a game, connect an extended controller, an
 
 | Mode | Availability |
 |---|---|
-| 1080p AVC | Default for a new session |
+| 1080p60 SDR | Default for a new session |
 | 1440p60 SDR or 2160p60 SDR | Requires a display mode with sufficient dimensions, at least 60 Hz display capability and hardware HEVC decoding |
 
-Choose **Settings → Stream Quality → Resolution** to set the session ceiling for Boosteroid games. CloudNow saves the choice and uses 1080p if the current output cannot support it. The pause menu can request a lower size and restore the ceiling. Statistics show decoded dimensions and renderer frame rate when measurements are available. Standard statistics can also show the negotiated codec and decoded stereo Opus sample rate. On the simulator, generated AVC and HEVC pictures reached 3840 × 2160 and generated Opus decoded to 48 kHz stereo. Sustained 2160p60 delivery and audible output require a live device run.
+Open **Settings → Stream Quality** for three Boosteroid preferences.
+
+- **Resolution** sets the session ceiling. CloudNow falls back to 1080p if the current output cannot support your saved choice.
+- **Codec** defaults to **Automatic**, which offers AVC at 1080p and HEVC at higher resolutions. Choose **AVC** or **HEVC** to override it for the next connection. HEVC requires hardware decoding. The gateway may return AVC when offered HEVC.
+- **Max Bitrate** defaults to **Automatic**. Turn it off to choose 3–80 Mbps in 1 Mbps steps. The first manual edit starts at 40 Mbps. The ±10 buttons make larger adjustments. **OK** saves the limit, and **Cancel** or Back discards the edit.
+
+During play, **Stream Quality** in the pause menu can change the bitrate limit and request a lower resolution or restore the ceiling. The limit persists across reconnects and future sessions. A live size choice lasts for the current session only. A successful request does not guarantee a particular bitrate or resolution.
+
+**Standard** statistics show the requested limit alongside incoming video bitrate, negotiated codec, decoded dimensions, displayed FPS, stereo Opus sample rate and round-trip time when available. Ping above 20 ms appears in yellow. The client keeps the TV protocol, SDR and 60 FPS ceiling even if the gateway reports a higher frame rate.
 
 The player uses the TV queue and token-only V2 start, a native WebSocket for control and gamepad events, and separate UDP flows for video and audio. Gameplay input begins when the server assigns the controller an ID. The shared CloudNow player surface presents decoded frames, and the pause overlay takes ownership of local navigation.
 
 While connecting, CloudNow displays save-loading progress when the gateway supplies it. Each percentage increase renews the 30-second wait for video. If loading stalls, the existing session remains available for recovery.
+
+## Connecting to a Boosteroid gateway
+
+Boosteroid chooses the game location. CloudNow uses the gateway assigned to the session. If no gateway is assigned, CloudNow uses the routes from the start response, or requests the gateway directory when that list is empty. A failed probe never sends the session ticket to a different source. **Rejoin Session** retrieves fresh details for the recorded VM.
+
+CloudNow measures round trips after the socket opens and tries the lowest positive result in the preferred group. It probes up to eight routes at once, with a five-second limit per group. If a native socket fails during startup before save loading or video, CloudNow can try the next ranked route on the same session. If the control connection drops during play, CloudNow makes one automatic reconnect attempt after a second. It checks that the same game and VM are still live and fetches fresh session details. A second drop leaves recovery to **Rejoin Session**.
+
+If the preferred routes fail and alternatives exist, choose **Connect Now** or **End Session**. After 20 seconds CloudNow tries the alternatives automatically. If only secondary routes are available, it probes them immediately. This choice leaves your account region settings unchanged.
+
+For device testing, filter debug logs for `BoosteroidGateway`. Check the route source, priority, candidate and attempt counts, opening time, round-trip time and startup failures. Verify actual gateway replies and secondary connections on Apple TV. A low gateway round-trip time alone cannot establish the location of the game machine.
 
 ## Playback timing
 
@@ -35,7 +53,9 @@ For device testing, enable **Standard** statistics and filter the device debug l
 
 CloudNow uses parity first. If a gap remains, it asks for up to 32 missing packet numbers once per blocked window. At eight groups ahead or 100 ms of waiting it drops the backlog and requests a keyframe. The request budget accounts for the most recent echoed round trip, with a 20 ms estimate until an echo arrives. CloudNow limits keyframe requests to one per 400 ms. Ten consecutive one-second samples without decoded pictures during play lead to recovery. **Rejoin Session** checks the recorded VM before reconnecting.
 
-Once video starts, CloudNow reports received payload bitrate, packet and frame loss, and received and decoded picture counts about once a second. The bitrate limit stays automatic. In **Standard** statistics, filter the device debug log for `BoosteroidVideo` to compare these measurements with displayed FPS, peak receive gaps, processing time, blocked time, control queue age and echoed round trip. A recovered group can have arrived through parity, reordering or retransmission.
+Once video starts, CloudNow reports received payload bitrate, packet and frame loss, and received and decoded picture counts about once a second. Reception reports are independent of the requested limit. In **Standard** statistics, filter the device debug log for `BoosteroidVideo` to compare these measurements with displayed FPS, peak receive gaps, processing time, blocked time, control queue age and echoed round trip. A recovered group can have arrived through parity, reordering or retransmission.
+
+To verify negotiation on Apple TV, compare Automatic → 40 → 80 Mbps → Automatic in the same game, cancel one draft, reconnect and check the saved value. Inspect the event order and time to first frame in `BoosteroidVideo`. Compare the offered and selected codecs, server and coded dimensions, frame rate, packet sizes, stalls and input latency. The receiver counts `BSTRPMTU` probes separately and accepts only 1,420-byte video datagrams. The new manual limits and codec overrides still need live verification.
 
 For device comparisons, add one launch argument at a time in Xcode. Remove it to restore the default.
 

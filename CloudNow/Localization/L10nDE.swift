@@ -260,6 +260,8 @@ enum L10nDE {
         "server_took_too_long": "Server hat zu lange geantwortet.",
         "end_session_title": "Sitzung beenden?",
         "end_session": "Sitzung beenden",
+        "boosteroid_alternate_route": "Die bevorzugte Verbindung ist fehlgeschlagen. Nach dem Countdown versucht CloudNow eine andere Route zu dieser Sitzung.",
+        "boosteroid_connect_now": "Jetzt verbinden",
         "boosteroid_still_playing": "Spielst du noch?",
         "keep_playing": "Weiter spielen",
         "end_session_message": "Dies beendet deine Streaming-Sitzung. Verwende stattdessen Spiel verlassen, um später zurückzukehren.",

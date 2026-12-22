@@ -295,6 +295,8 @@ enum L10nPTPT {
         "server_took_too_long": "O servidor demorou demasiado a responder.",
         "end_session_title": "Terminar sessão?",
         "end_session": "Terminar sessão",
+        "boosteroid_alternate_route": "A ligação preferida falhou. Quando a contagem decrescente terminar, o CloudNow tentará outra rota para esta sessão.",
+        "boosteroid_connect_now": "Ligar agora",
         "boosteroid_still_playing": "Ainda estás a jogar?",
         "keep_playing": "Continuar a jogar",
         "end_session_message": "Isto irá terminar a sua sessão de transmissão. Para voltar mais tarde, utilize Sair do jogo.",

@@ -265,6 +265,8 @@ enum L10nAR {
         "server_took_too_long": "استغرق الخادم وقتًا طويلًا للرد.",
         "end_session_title": "إنهاء الجلسة؟",
         "end_session": "إنهاء الجلسة",
+        "boosteroid_alternate_route": "تعذّر الاتصال المفضّل. سيجرّب CloudNow مسارًا آخر لهذه الجلسة عند انتهاء العد التنازلي.",
+        "boosteroid_connect_now": "اتصل الآن",
         "boosteroid_still_playing": "هل ما زلت تلعب؟",
         "keep_playing": "مواصلة اللعب",
         "end_session_message": "سيؤدي هذا إلى إنهاء جلسة البث. للعودة لاحقًا، استخدم مغادرة اللعبة.",

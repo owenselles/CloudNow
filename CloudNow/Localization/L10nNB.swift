@@ -295,6 +295,8 @@ enum L10nNB {
         "server_took_too_long": "Serveren brukte for lang tid på å svare.",
         "end_session_title": "Avslutte økt?",
         "end_session": "Avslutt økt",
+        "boosteroid_alternate_route": "Den foretrukne tilkoblingen mislyktes. CloudNow prøver en annen rute til denne økten når nedtellingen er over.",
+        "boosteroid_connect_now": "Koble til nå",
         "boosteroid_still_playing": "Spiller du fortsatt?",
         "keep_playing": "Fortsett å spille",
         "end_session_message": "Dette avslutter strømmeøkten din. Bruk Forlat spill for å komme tilbake senere.",

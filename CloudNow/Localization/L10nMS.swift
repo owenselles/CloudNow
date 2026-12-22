@@ -295,6 +295,8 @@ enum L10nMS {
         "server_took_too_long": "Pelayan mengambil masa terlalu lama untuk bertindak balas.",
         "end_session_title": "Tamatkan sesi?",
         "end_session": "Tamatkan sesi",
+        "boosteroid_alternate_route": "Sambungan pilihan gagal. CloudNow akan mencuba laluan lain ke sesi ini apabila kiraan detik tamat.",
+        "boosteroid_connect_now": "Sambung Sekarang",
         "boosteroid_still_playing": "Anda masih bermain?",
         "keep_playing": "Terus bermain",
         "end_session_message": "Ini akan menamatkan sesi penstriman anda. Untuk kembali kemudian, gunakan Tinggalkan Permainan.",

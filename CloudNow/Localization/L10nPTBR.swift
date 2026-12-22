@@ -290,6 +290,8 @@ enum L10nPTBR {
         "server_took_too_long": "O servidor demorou demais para responder.",
         "end_session_title": "Encerrar sessão?",
         "end_session": "Encerrar sessão",
+        "boosteroid_alternate_route": "A conexão preferencial falhou. Quando a contagem regressiva terminar, o CloudNow tentará outra rota para esta sessão.",
+        "boosteroid_connect_now": "Conectar agora",
         "boosteroid_still_playing": "Você ainda está jogando?",
         "keep_playing": "Continuar jogando",
         "end_session_message": "Isso encerrará sua sessão de transmissão. Para voltar depois, use Sair do jogo.",

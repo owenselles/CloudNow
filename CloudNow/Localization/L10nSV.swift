@@ -295,6 +295,8 @@ enum L10nSV {
         "server_took_too_long": "Servern tog för lång tid på sig att svara.",
         "end_session_title": "Avsluta session?",
         "end_session": "Avsluta session",
+        "boosteroid_alternate_route": "Den önskade anslutningen misslyckades. CloudNow provar en annan väg till den här sessionen när nedräkningen är slut.",
+        "boosteroid_connect_now": "Anslut nu",
         "boosteroid_still_playing": "Spelar du fortfarande?",
         "keep_playing": "Fortsätt spela",
         "end_session_message": "Detta avslutar din strömningssession. Använd Lämna spel för att komma tillbaka senare.",

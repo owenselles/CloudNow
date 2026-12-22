@@ -295,6 +295,8 @@ enum L10nVI {
         "server_took_too_long": "Máy chủ mất quá nhiều thời gian để phản hồi.",
         "end_session_title": "Kết thúc phiên?",
         "end_session": "Kết thúc phiên",
+        "boosteroid_alternate_route": "Kết nối ưu tiên không thành công. Khi hết thời gian đếm ngược, CloudNow sẽ thử một tuyến khác đến phiên này.",
+        "boosteroid_connect_now": "Kết nối ngay",
         "boosteroid_still_playing": "Bạn vẫn đang chơi chứ?",
         "keep_playing": "Tiếp tục chơi",
         "end_session_message": "Thao tác này sẽ kết thúc phiên phát của bạn. Để quay lại sau, hãy dùng Rời khỏi game.",

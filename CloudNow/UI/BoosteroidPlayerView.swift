@@ -7,6 +7,7 @@ struct BoosteroidPlayerView: View {
     let player: BoosteroidPlayer
     @State private var confirmEnd = false
     @State private var confirmQueue = false
+    @State private var editingQuality = false
 
     var body: some View {
         ZStack {
@@ -26,6 +27,14 @@ struct BoosteroidPlayerView: View {
                             if let rate = player.decodedAudioRate {
                                 Text("Opus · \(Int(rate / 1000)) kHz · \(L10n.text("stereo"))")
                             }
+                            Text("\(L10n.text("max_bitrate"))  \(player.bitrate.label)")
+                            if let bps = player.receivedBitsPerSecond {
+                                Text("\(L10n.text("bitrate"))  \(Double(bps) / 1_000_000, specifier: "%.1f") Mbps")
+                            }
+                            if let ping = player.roundTripMilliseconds {
+                                Text("\(L10n.text("hud_ping"))  \(ping) ms")
+                                    .foregroundStyle(ping > 20 ? Color.yellow : Color.white)
+                            }
                             Text(format.metadataDiagnosticSummary)
                         }
                     }
@@ -36,6 +45,12 @@ struct BoosteroidPlayerView: View {
                     ControllerTextEntryOverlay(instructions: nil, submitText: player.submitText,
                                                onCancel: { player.closeKeyboard(resume: false) },
                                                onAccepted: { player.closeKeyboard(resume: true) }, sendEditingKey: player.sendEditingKey)
+                } else if player.overlay, editingQuality {
+                    BoosteroidQualityEditor(bitrate: player.bitrate, ceiling: player.mode, size: player.requestedSize, apply: { limit, size in
+                        let applied = player.applyQuality(limit, size: size)
+                        editingQuality = !applied
+                        return applied
+                    }, cancel: { editingQuality = false })
                 } else if player.overlay {
                     CloudStreamPauseMenu(statsMode: player.stats, onResume: { player.overlay = false },
                                          onCycleStatistics: { player.stats = player.stats.nextHUDLevel }, onLeave: nil,
@@ -48,12 +63,22 @@ struct BoosteroidPlayerView: View {
                                                      Text(L10n.text("controller_text_entry_title"))
                                                  }
                                              }
-                                             if player.mode != .fullHD {
-                                                 ForEach(BoosteroidMode.allCases.filter { $0.width <= player.mode.width }) { mode in
-                                                     Button("\(mode.height)p") { player.requestSize(mode) }
-                                                 }
-                                             }
+                                             Button(L10n.text("stream_quality")) { editingQuality = true }
+                                                 .accessibilityIdentifier("boosteroid.streamQuality")
                                          }, footer: { EmptyView() })
+                }
+            } else if let prompt = player.gatewayPrompt {
+                VStack(spacing: 28) {
+                    Text(L10n.text("boosteroid_alternate_route"))
+                        .font(.title2)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 1050)
+                    Text(timerInterval: prompt.interval).monospacedDigit()
+                    Button(L10n.text("boosteroid_connect_now")) { player.connectAlternate(prompt) }
+                        .accessibilityIdentifier("boosteroid.connectAlternate")
+                    Button(L10n.text("end_session"), role: .destructive) {
+                        Task { await player.endAtGatewayPrompt(prompt) }
+                    }
                 }
             } else {
                 VStack(spacing: 32) {
@@ -129,6 +154,8 @@ struct BoosteroidPlayerView: View {
         .onExitCommand {
             if let prompt = player.activityPrompt {
                 player.dismissActivity(prompt)
+            } else if editingQuality {
+                editingQuality = false
             } else if player.stage == .playing {
                 player.toggleMenu()
             } else if player.stage == .rejoining {
@@ -146,7 +173,13 @@ struct BoosteroidPlayerView: View {
                 dismiss()
             }
         }
+        .onChange(of: player.overlay) { _, visible in
+            if !visible {
+                editingQuality = false
+            }
+        }
         .onChange(of: scenePhase) { _, phase in
+            player.setPresence(visible: phase != .background, focused: phase == .active)
             if phase == .background {
                 Task { await player.didEnterBackground() }
             }

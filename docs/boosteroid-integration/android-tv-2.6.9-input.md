@@ -11,6 +11,39 @@ The input code is in `base.apk/classes2.dex` of the supplied build 20609. Below,
 - `q50.a` sends `type=controller, action=connected, name=<decimal Android device ID>`. `rc` dispatches the reply and `ry1.r` parses the name back to an integer, stores the assigned ID, initializes the last hat and sticks to zero and the two trigger sentinels to −32768, and clears pending/chord flags. Names containing a hyphen or `virtual` take a separate roster path. Use a decimal alias local to each socket generation. Discard a stale ACK after disconnect. The virtual-pad QR and the account QR have separate lifecycles.
 - `StreamActivity.onInputDeviceRemoved` sends a disconnected message with the mapped ID and clears mapping, motion and layout caches. The observed path can attempt a disconnect with zero when the map has no entry. CloudNow should send one disconnect per assigned ID, invalidate pending aliases too, and restore the previous GameController handlers when releasing the streaming lease.
 
+## Multiple players on one stream
+
+**Android TV supports independent controller registrations on one native WebSocket. Its pairing UI treats four players as full. CloudNow currently registers one physical pad at a time.** Local multiplayer requires a game that supports multiple players on the same PC. All pads share one game allocation, video stream and account. The traced client adds a controller through the existing socket without another enqueue, start or details request.
+
+### What the four-player limit covers
+
+`StreamActivity.E` adds the number of acknowledged physical pads in `q50.c` to the separately tracked virtual pads in `StreamActivity.Y`. It passes that sum as `VirtualGamepadFragmentExtraCount`. With one to three players, `pl1.onViewCreated` offers another player. At four or more it shows the maximum-player message and replaces the session pairing payload with the unavailable message. The overlay in `dc1.r` changes the count indicator at the same threshold. The physical registration method `q50.a` has no corresponding count check. Four is a defensible client target. The gateway's physical-only ceiling and the number of simultaneous players a particular game accepts still require live verification.
+
+The phone gamepad uses the in-session pairing QR. `rc.y` routes names containing `virtual` or a hyphen to `kb1.a/b`, which maintains the separate roster by service ID. Physical replies use decimal aliases. Keep phone events out of physical registration even if they arrive while a local controller is waiting. [Boosteroid phone gamepad](https://help.boosteroid.com/en/content/boosteroid-gamepad-application)
+
+### Registration and replay
+
+I ran the extracted `q50.a/b` methods, the state updates from `ry1.r`, the `j70.n/m` packet writers and the APK's Gson models with synthetic input devices, a recording socket and simulated gateway replies. Each device attempted registration twice before acknowledgement. Four requests went out. Replies arrived in reverse order. Then every device pressed button 0 and sent the same half-stick value twice. Each emitted its own press and one axis update. The numbers below are fixture values.
+
+| Local alias | Reply order | Assigned ID | Button and axis packets |
+|---|---|---|---|
+| `"17"` | Fourth | 7 | Both carry ID 7 |
+| `"38"` | Third | 19 | Both carry ID 19 |
+| `"51"` | Second | 3 | Both carry ID 3 |
+| `"64"` | First | 11 | Both carry ID 11 |
+
+For each pad, send `{"type":"controller","action":"connected","name":"17","id":0}` with its unique alias. Bind a reply by the echoed `name`. Use the assigned `id` for button, axes, hat and disconnect. The ID is opaque. The replay verifies client routing and independent change detection. It does not determine the remote player's order or prove that four physical pads were admitted by a live gateway. [Mac controller assignment](macos-native-client.md) · [Sony and Microsoft mappings](steam-desktop-input.md)
+
+### CloudNow changes and acceptance checks
+
+A macOS harness compiled the current Swift driver and desktop input code with two `GCController.withExtendedGamepad()` devices. With both present, only the first got a handler and registration. A second connect notification left the first active. Removing it emitted disconnect for ID 7, then registration for alias `"2"`. The existing two-profile regression exercises controllers one at a time. [Current attachment and acknowledgement](../../CloudNow/Boosteroid/BoosteroidGamepad.swift) · [Playback fixtures](../../CloudNowTests/Boosteroid/BoosteroidPlaybackTests.swift)
+
+1. Keep one controller manager per native connection and one ordered writer. Track each extended pad by object identity with a unique, increasing decimal alias. Preserve existing assignments across enumeration changes. Reserve pending slots as well as acknowledged ones. Reuse the host's slot and handler restoration patterns. [GFN controller slots](../../CloudNow/Streaming/InputSender.swift) · [Xbox controller slots](../../CloudNow/Xbox/XboxCloudInputDriver.swift)
+2. Keep the assigned ID, `BoosteroidPadState`, held-button suppression, chord, delayed tap, touch handlers, previous queue and gesture settings per device. Bind each live alias once and reject unknown aliases, stale connections, zero IDs and IDs already in use. Re-register attached pads when the native socket changes. Avoid deriving a service ID from the local player index.
+3. Use a single desktop pointer and keyboard owner. Keep Start and Select on the same device for a menu chord. Neutralize every assigned pad on overlay entry, cancel delayed edges and suppress held inputs across transitions. On unplug, release only the departing device's inputs and restore its handlers. Leave other players' IDs and held inputs intact. [Desktop input](../../CloudNow/Boosteroid/BoosteroidDesktopInput.swift)
+4. On shutdown, snapshot all assignments before removal and emit one balanced release sequence and disconnect per assigned ID. Android's `StreamActivity.m` deletes entries while iterating forward over the shrinking map, which can skip devices. Exercise four pads against CloudNow's 512-batch queue and 500 ms shutdown deadline, including a stalled writer. [Native transport](../../CloudNow/Boosteroid/BoosteroidNativeTransport.swift)
+5. Test reversed replies, simultaneous identical presses, opposing stick directions, unplug before acknowledgement, reconnect with a late old reply, a fifth pad, and controller removal during a delayed tap. Verify two players independently join and move in a local multiplayer title, then repeat with four in a compatible title before advertising a maximum. On Apple TV, unset Buddy Controller for independent players. Connect pads before Play and exercise each as the session starts. [Apple TV controller settings](https://support.apple.com/en-ph/guide/tv/atvbc9f8f810/tvos) · [Boosteroid connection guidance](https://help.boosteroid.com/en/content/how-to-connect-a-gamepad-correctly)
+
 ## Message and mapping contract
 
 | Physical event | Build 20609 behavior |

@@ -265,6 +265,8 @@ enum L10nHI {
         "server_took_too_long": "सर्वर को जवाब देने में बहुत समय लगा।",
         "end_session_title": "सेशन समाप्त करें?",
         "end_session": "सेशन समाप्त करें",
+        "boosteroid_alternate_route": "पसंदीदा कनेक्शन विफल रहा। उलटी गिनती खत्म होने पर CloudNow इस सत्र के लिए दूसरा रास्ता आज़माएगा।",
+        "boosteroid_connect_now": "अभी कनेक्ट करें",
         "boosteroid_still_playing": "क्या आप अभी भी खेल रहे हैं?",
         "keep_playing": "खेलना जारी रखें",
         "end_session_message": "इससे आपका स्ट्रीमिंग सत्र समाप्त हो जाएगा। बाद में लौटने के लिए, गेम छोड़ें का उपयोग करें।",

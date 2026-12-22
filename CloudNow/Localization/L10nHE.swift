@@ -265,6 +265,8 @@ enum L10nHE {
         "server_took_too_long": "לשרת לקח זמן רב מדי להגיב.",
         "end_session_title": "לסיים סשן?",
         "end_session": "סיים סשן",
+        "boosteroid_alternate_route": "החיבור המועדף נכשל. בתום הספירה לאחור CloudNow ינסה נתיב אחר להפעלה זו.",
+        "boosteroid_connect_now": "התחברות כעת",
         "boosteroid_still_playing": "עדיין משחקים?",
         "keep_playing": "המשך לשחק",
         "end_session_message": "פעולה זו תסיים את הפעלת ההזרמה. כדי לחזור מאוחר יותר, השתמש ביציאה מהמשחק.",

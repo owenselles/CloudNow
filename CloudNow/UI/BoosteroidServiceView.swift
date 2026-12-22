@@ -6,6 +6,8 @@ struct BoosteroidServiceView: View {
     @Environment(CloudSessionCoordinator.self) private var sessions
     @State private var inputs = CloudInputDeviceMonitor()
     @AppStorage(BoosteroidMode.preferenceKey) private var preferredMode = BoosteroidMode.fullHD
+    @AppStorage(BoosteroidBitrate.preferenceKey) private var bitrateMbps = 0
+    @AppStorage(BoosteroidCodecPreference.preferenceKey) private var codec = BoosteroidCodecPreference.automatic
     @AppStorage(BoosteroidRumble.enabledKey) private var rumbleEnabled = true
     @AppStorage(BoosteroidRumble.powerKey) private var rumblePower = 100
     @State private var player: BoosteroidPlayer?
@@ -88,8 +90,21 @@ struct BoosteroidServiceView: View {
                         L10n.text("resolution"),
                         selection: Binding(get: { preferredMode.available(in: modes) }, set: { preferredMode = $0 }),
                         accessibilityIdentifier: "boosteroid.settings.resolution",
-                        options: modes.map { .init(value: $0, title: $0.rawValue) }
+                        options: modes.map { .init(value: $0, title: $0.label) }
                     )
+                    let codecs = BoosteroidCodecPreference.allCases.filter { $0 != .hevc || BoosteroidCodecPreference.hardwareHEVC }
+                    CloudNowSettingSelectionRow(
+                        L10n.text("codec"),
+                        selection: Binding(get: { codecs.contains(codec) ? codec : .automatic }, set: { codec = $0 }),
+                        accessibilityIdentifier: "boosteroid.settings.codec",
+                        options: codecs.map { .init(value: $0, title: $0.label) }
+                    )
+                    NavigationLink {
+                        BoosteroidBitrateSettings(mbps: $bitrateMbps)
+                    } label: {
+                        LabeledContent(L10n.text("max_bitrate"), value: BoosteroidBitrate(bitrateMbps).label)
+                    }
+                    .accessibilityIdentifier("boosteroid.settings.bitrate")
                 }
                 Section(L10n.text("controller")) {
                     Toggle(L10n.text("controller_rumble"), isOn: $rumbleEnabled)

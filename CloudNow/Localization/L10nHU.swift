@@ -269,6 +269,8 @@ enum L10nHU {
         "server_took_too_long": "A szerver túl sokáig válaszolt.",
         "end_session_title": "Munkamenet befejezése?",
         "end_session": "Munkamenet befejezése",
+        "boosteroid_alternate_route": "Az elsődleges kapcsolat sikertelen. A visszaszámlálás végén a CloudNow másik útvonalon próbál csatlakozni ehhez a munkamenethez.",
+        "boosteroid_connect_now": "Csatlakozás most",
         "boosteroid_still_playing": "Még játszol?",
         "keep_playing": "Folytatom a játékot",
         "end_session_message": "Ez befejezi a streamelési munkamenetet. Ha később szeretnél visszatérni, használd a Kilépés a játékból lehetőséget.",

@@ -265,6 +265,8 @@ enum L10nFI {
         "server_took_too_long": "Palvelimen vastaus kesti liian kauan.",
         "end_session_title": "Lopetetaanko istunto?",
         "end_session": "Lopeta istunto",
+        "boosteroid_alternate_route": "Ensisijainen yhteys epäonnistui. CloudNow kokeilee toista reittiä tähän istuntoon, kun ajastin päättyy.",
+        "boosteroid_connect_now": "Yhdistä nyt",
         "boosteroid_still_playing": "Pelaatko vielä?",
         "keep_playing": "Jatka pelaamista",
         "end_session_message": "Tämä päättää suoratoistoistuntosi. Palaa myöhemmin käyttämällä Poistu pelistä.",

@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 nonisolated struct BoosteroidAllocation: Sendable {
     let api: BoosteroidAPI
@@ -7,13 +8,23 @@ nonisolated struct BoosteroidAllocation: Sendable {
     let gameID: Int
 
     var probeGateway: (@Sendable (URL) async throws -> Void)?
-    var measureGateway: @Sendable (URL) async throws -> Duration = BoosteroidSocket.probe
+    var measureGateway: (@Sendable (URL) async throws -> Duration)?
+    var tierTimeout: Duration = .seconds(5)
+
+    struct GatewayPlan: Sendable {
+        enum Source: String, Sendable { case assigned, start, directory }
+        typealias Route = (probe: URL, native: URL)
+        let source: Source
+        let priority: [Route]
+        let secondary: [Route]
+    }
 
     private enum ProbeResult: Sendable {
-        case reached(URL, Duration)
-        case failed
+        case completed(Int, Duration?)
         case deadline
     }
+
+    private static let log = Logger(subsystem: "com.owenselles.CloudNow2", category: "BoosteroidGateway")
 
     static func usableIdentifier(_ value: String) -> Bool {
         !value.isEmpty && value != "0" && value != "00000000-0000-0000-0000-000000000000" && !value.contains(where: { $0.isWhitespace || $0.isNewline })
@@ -139,7 +150,18 @@ nonisolated struct BoosteroidAllocation: Sendable {
         return start
     }
 
+    /// Detached End also uses the session's routes, without presenting a playback prompt.
     func controlURL(for start: Start, width: Int, height: Int) async throws -> URL {
+        let plan = try await gatewayPlan(for: start, width: width, height: height)
+        for priority in [true, false] {
+            if let url = try await rankedGateways(plan, priority: priority).first {
+                return url
+            }
+        }
+        throw URLError(.cannotConnectToHost)
+    }
+
+    func gatewayPlan(for start: Start, width: Int, height: Int) async throws -> GatewayPlan {
         guard Self.usableIdentifier(start.sessionId) else { throw BoosteroidError.invalidResponse }
         let data = try await api.request("api/v1/streaming/session/details", method: "POST", query: [.init(name: "session", value: start.sessionId)], tokens: tokens)
         let details = try JSONDecoder().decode(Envelope<Details?>.self, from: data).data
@@ -147,77 +169,84 @@ nonisolated struct BoosteroidAllocation: Sendable {
         guard details.sessionId == nil || details.sessionId == start.sessionId,
               details.userId == nil || details.userId.map(String.init) == accountID else { throw BoosteroidError.wrongAccount }
         guard let query = details.queryString, !query.isEmpty else { throw BoosteroidError.detailsPending }
-        let deadline = ContinuousClock.now + .seconds(15)
-        var tried = Set<URL>()
-        func reachable(_ candidates: [Start.Gateway]) async throws -> URL? {
-            for preferred in [true, false] {
-                let routes = candidates.compactMap { candidate -> (probe: URL, native: URL)? in
-                    guard candidate.priority == preferred,
-                          let route = details.route(gateway: candidate.address, width: width, height: height),
-                          tried.insert(route.probe).inserted else { return nil }
-                    return route
+        try Task.checkCancellation()
+        // The ticket belongs to one source. Only fresh session details can supersede an assignment.
+        let source: GatewayPlan.Source
+        let candidates: [Start.Gateway]
+        if let assigned = details.gw, !assigned.isEmpty {
+            source = .assigned
+            candidates = [.init(address: assigned, priority: true)]
+        } else if let supplied = start.gateways, !supplied.isEmpty {
+            source = .start
+            candidates = supplied
+        } else {
+            source = .directory
+            let data = try await api.request("api/v1/streaming/gateways", tokens: tokens)
+            candidates = try JSONDecoder().decode(Envelope<[Start.Gateway]>.self, from: data).data
+        }
+        var seen = Set<URL>()
+        func routes(priority: Bool) -> [GatewayPlan.Route] {
+            candidates.compactMap { candidate in
+                guard candidate.priority == priority,
+                      let route = details.route(gateway: candidate.address, width: width, height: height),
+                      seen.insert(route.probe).inserted else { return nil }
+                return route
+            }
+        }
+        let preferred = routes(priority: true)
+        let secondary = routes(priority: false)
+        guard !preferred.isEmpty || !secondary.isEmpty else { throw BoosteroidError.invalidResponse }
+        return GatewayPlan(source: source, priority: preferred, secondary: secondary)
+    }
+
+    func rankedGateways(_ plan: GatewayPlan, priority: Bool) async throws -> [URL] {
+        try Task.checkCancellation()
+        let routes = priority ? plan.priority : plan.secondary
+        guard !routes.isEmpty else { return [] }
+        let deadline = ContinuousClock.now + tierTimeout
+        var attempted = 0
+        var scores: [(index: Int, rtt: Duration)] = []
+        await withTaskGroup(of: ProbeResult.self) { group in
+            defer { group.cancelAll() }
+            group.addTask {
+                try? await Task.sleep(until: deadline, clock: .continuous)
+                return .deadline
+            }
+            var active = 0
+            while !Task.isCancelled, ContinuousClock.now < deadline {
+                while active < 8, attempted < routes.count, !Task.isCancelled, ContinuousClock.now < deadline {
+                    let index = attempted
+                    attempted += 1
+                    active += 1
+                    group.addTask {
+                        let url = routes[index].probe
+                        do {
+                            try Task.checkCancellation()
+                            let delay: Duration
+                            if let probeGateway {
+                                try await probeGateway(url)
+                                delay = .nanoseconds(1)
+                            } else if let measureGateway {
+                                delay = try await measureGateway(url)
+                            } else {
+                                delay = try await BoosteroidSocket.probe(socket: BoosteroidSocket(url: url), samples: routes.count > 1 ? 2 : 1)
+                            }
+                            return .completed(index, delay)
+                        } catch { return .completed(index, nil) }
+                    }
                 }
-                for offset in stride(from: 0, to: routes.count, by: 8) {
-                    try Task.checkCancellation()
-                    guard ContinuousClock.now < deadline else { throw URLError(.timedOut) }
-                    // Rank replies by post-open ping, giving slower TLS handshakes a
-                    // bounded chance to beat the first reachable route in this tier.
-                    let best = await withTaskGroup(of: ProbeResult.self, returning: URL?.self) { group in
-                        for route in routes.dropFirst(offset).prefix(8) {
-                            group.addTask {
-                                do {
-                                    if let probeGateway {
-                                        try await probeGateway(route.probe)
-                                        return .reached(route.native, .zero)
-                                    }
-                                    let delay = try await measureGateway(route.probe)
-                                    return .reached(route.native, delay)
-                                } catch { return .failed }
-                            }
-                        }
-                        var winner: (URL, Duration)?
-                        var remaining = min(8, routes.count - offset)
-                        for await result in group {
-                            remaining -= 1
-                            if case .deadline = result {
-                                break
-                            }
-                            if case let .reached(url, delay) = result {
-                                if winner == nil, remaining > 0 {
-                                    group.addTask {
-                                        try? await Task.sleep(for: .milliseconds(150))
-                                        return .deadline
-                                    }
-                                }
-                                if winner.map({ delay < $0.1 }) ?? true {
-                                    winner = (url, delay)
-                                }
-                            }
-                            if remaining == 0 {
-                                break
-                            }
-                        }
-                        group.cancelAll()
-                        return winner?.0
-                    }
-                    try Task.checkCancellation()
-                    if let best {
-                        return best
-                    }
+                guard active > 0, case let .completed(index, delay) = await group.next(), ContinuousClock.now < deadline else { break }
+                active -= 1
+                if let delay, delay > .zero {
+                    scores.append((index, delay))
                 }
             }
-            return nil
         }
-        if let assigned = details.gw, let url = try await reachable([.init(address: assigned, priority: true)]) {
-            return url
-        }
-        if let url = try await reachable(start.gateways ?? []) {
-            return url
-        }
-        let directory = try await api.request("api/v1/streaming/gateways", tokens: tokens)
-        let candidates = try JSONDecoder().decode(Envelope<[Start.Gateway]>.self, from: directory).data
-        guard let url = try await reachable(candidates) else { throw BoosteroidError.invalidResponse }
-        return url
+        try Task.checkCancellation()
+        scores.sort { $0.rtt == $1.rtt ? $0.index < $1.index : $0.rtt < $1.rtt }
+        let summary = "source=\(plan.source.rawValue) priority=\(priority) candidates=\(routes.count) attempts=\(attempted) reachable=\(scores.count) bestRTT=\(String(describing: scores.first?.rtt))"
+        Self.log.debug("\(summary, privacy: .public)")
+        return scores.map { routes[$0.index].native }
     }
 
     func activeCount() async throws -> Int {
@@ -328,25 +357,89 @@ final nonisolated class BoosteroidSocket: BoosteroidControlSocket {
         task.maximumMessageSize = 64 * 1024
     }
 
-    static func probe(_ url: URL) async throws -> Duration {
-        try await probe(socket: BoosteroidSocket(url: url))
-    }
-
-    @discardableResult static func probe(socket: any BoosteroidControlSocket) async throws -> Duration {
-        let timeout = Task {
-            try await Task.sleep(for: .seconds(3))
+    @discardableResult static func probe(socket: any BoosteroidControlSocket, samples: Int = 1, timeout: Duration = .seconds(3)) async throws -> Duration {
+        let opening = ContinuousClock.now
+        let deadline = opening + timeout
+        let watchdog = Task {
+            try await Task.sleep(until: deadline, clock: .continuous)
             socket.close()
         }
-        defer { timeout.cancel(); socket.close() }
+        defer { watchdog.cancel(); socket.close() }
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
             try await socket.open()
-            let start = ContinuousClock.now
-            let timestamp = Int64(Date().timeIntervalSince1970 * 1000)
-            try await socket.send(#"{"type":"settings","action":"ping","value":\#(timestamp)}"#)
-            _ = try await socket.receive()
-            return ContinuousClock.now - start
+            let openTime = ContinuousClock.now - opening
+            var total = Duration.zero
+            var count = 0
+            var previous: Int64 = 0
+            // Some gateways close after one reply. A failed second sample does not
+            // invalidate the first. Never accept a stale echo as a second sample.
+            do {
+                for _ in 0 ..< min(2, max(1, samples)) {
+                    try Task.checkCancellation()
+                    // A second sample is optional. Do not spend the full probe budget
+                    // waiting for gateways that respond only once.
+                    let sampleDeadline = count == 0 ? deadline : min(deadline, ContinuousClock.now + .milliseconds(250))
+                    let sampleTimer: Task<Void, Error>? = count == 0 ? nil : Task {
+                        try await Task.sleep(until: sampleDeadline, clock: .continuous)
+                        socket.close()
+                    }
+                    defer { sampleTimer?.cancel() }
+                    let timestamp = max(previous + 1, Int64(Date().timeIntervalSince1970 * 1000))
+                    previous = timestamp
+                    let start = ContinuousClock.now
+                    guard start < deadline else { throw URLError(.timedOut) }
+                    try await socket.send(#"{"type":"settings","action":"ping","value":\#(timestamp)}"#)
+                    let correlated = try await waitForReply(socket, timestamp: timestamp, deadline: sampleDeadline, allowBarePong: count == 0)
+                    let elapsed = ContinuousClock.now - start
+                    guard elapsed > .zero else { throw BoosteroidError.invalidResponse }
+                    total += elapsed
+                    count += 1
+                    if !correlated {
+                        break
+                    }
+                }
+            } catch {
+                try Task.checkCancellation()
+                if count == 0 {
+                    if ContinuousClock.now >= deadline {
+                        throw URLError(.timedOut)
+                    }
+                    throw error
+                }
+            }
+            try Task.checkCancellation()
+            let mean = total / count
+            let summary = "open=\(openTime) samples=\(count) rtt=\(mean)"
+            Logger(subsystem: "com.owenselles.CloudNow2", category: "BoosteroidGateway").debug("\(summary, privacy: .public)")
+            return mean
         } onCancel: { socket.close() }
+    }
+
+    private static func waitForReply(_ socket: any BoosteroidControlSocket, timestamp: Int64, deadline: ContinuousClock.Instant, allowBarePong: Bool) async throws -> Bool {
+        while ContinuousClock.now < deadline {
+            try Task.checkCancellation()
+            let data = try await socket.receive()
+            guard ContinuousClock.now < deadline else { break }
+            guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  object["type"] as? String == "settings", let action = object["action"] as? String,
+                  action == "pong" || action == "ping" else { continue }
+            let matched: Bool = if let value = object["value"] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID() {
+                value as? Int64 == timestamp
+            } else {
+                object["value"] as? String == String(timestamp)
+            }
+            let bare = action == "pong" && object["value"] == nil
+            let summary = "settings/\(action) echo=\(matched) bare=\(bare)"
+            Logger(subsystem: "com.owenselles.CloudNow2", category: "BoosteroidGateway").debug("\(summary, privacy: .public)")
+            if matched {
+                return true
+            }
+            if allowBarePong, bare {
+                return false
+            }
+        }
+        throw URLError(.timedOut)
     }
 
     func open() async throws {

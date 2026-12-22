@@ -293,6 +293,8 @@ enum L10nEN {
         "server_took_too_long": "Server took too long to respond.",
         "end_session_title": "End Session?",
         "end_session": "End Session",
+        "boosteroid_alternate_route": "The preferred connection failed. CloudNow will try another route to this session when the timer ends.",
+        "boosteroid_connect_now": "Connect Now",
         "boosteroid_still_playing": "Are you still playing?",
         "keep_playing": "Keep Playing",
         "end_session_message": "This will end your streaming session. To return later, use Leave Game instead.",

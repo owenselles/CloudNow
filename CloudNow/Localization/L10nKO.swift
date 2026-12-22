@@ -264,6 +264,8 @@ enum L10nKO {
         "server_took_too_long": "서버 응답이 너무 오래 걸렸습니다.",
         "end_session_title": "세션을 종료할까요?",
         "end_session": "세션 종료",
+        "boosteroid_alternate_route": "우선 연결에 실패했습니다. 카운트다운이 끝나면 CloudNow가 다른 경로로 이 세션에 연결을 시도합니다.",
+        "boosteroid_connect_now": "지금 연결",
         "boosteroid_still_playing": "아직 플레이 중이신가요?",
         "keep_playing": "계속 플레이",
         "end_session_message": "스트리밍 세션이 종료됩니다. 나중에 돌아오려면 게임 나가기를 사용하세요.",

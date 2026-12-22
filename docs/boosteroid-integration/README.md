@@ -29,9 +29,13 @@ flowchart LR
 | What must the QR, account, catalog and allocation clients send, receive and retain? | [Account, library and session contracts](account-library-session.md) |
 | What should players see when sign-in, loading, queuing or playback fails, and which actions are safe? | [Error messages and recovery on Apple TV](error-presentation.md) |
 | Which TV build and native allocation branches were verified? | [2.6.9 package, queue and playback trace](android-tv-2.6.9.md) |
+| How do Mac and Android TV reduce latency and recover packet loss? | [Client comparison, CloudNow packet replay and priorities](streaming-latency.md) |
+| Who selects the game server, and how are gateways ranked? | [Location policy, native gateway algorithms and offline CloudNow tests](server-selection.md) |
+| Which settings can a client negotiate at launch or change during play? | [Mac session negotiation, wire examples and TV compatibility](session-negotiation.md) |
 | Which resolution, codec, HDR and bitrate settings reach the decoder? | [2.6.9 native video negotiation](android-tv-2.6.9-video.md) |
 | Which audio packets feed playout and how are missing frames handled? | [2.6.9 native audio](android-tv-2.6.9-audio.md) |
 | How do physical gamepads reach the assigned service ID? | [2.6.9 capture and messaging](android-tv-2.6.9-input.md) |
+| How many players can share one stream and how should their inputs be routed? | [Multiple controllers, the four-player pairing limit and CloudNow checks](android-tv-2.6.9-input.md#multiple-players-on-one-stream) |
 | Where is the older fixed-mode client documented? | [1.2.9 playback and input](android-tv-playback-input.md) |
 | What does the Apple Silicon client establish about 4K, stereo and native controller delivery? | [Mac binary evidence and TV inspection priorities](macos-native-client.md) |
 | Which CloudNow media and input components can receive this traffic? | [Native playback and input integration map](cloudnow-native-playback.md) |

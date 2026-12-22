@@ -265,6 +265,8 @@ enum L10nCA {
         "server_took_too_long": "El servidor ha trigat massa a respondre.",
         "end_session_title": "Finalitzar sessió?",
         "end_session": "Finalitza la sessió",
+        "boosteroid_alternate_route": "Ha fallat la connexió preferida. Quan acabi el compte enrere, CloudNow provarà una altra ruta per a aquesta sessió.",
+        "boosteroid_connect_now": "Connecta ara",
         "boosteroid_still_playing": "Encara estàs jugant?",
         "keep_playing": "Continua jugant",
         "end_session_message": "Això finalitzarà la teva sessió de reproducció. Per tornar més tard, fes servir Surt del joc.",

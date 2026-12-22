@@ -295,6 +295,8 @@ enum L10nNL {
         "server_took_too_long": "Server deed te lang over het antwoord.",
         "end_session_title": "Sessie beëindigen?",
         "end_session": "Sessie beëindigen",
+        "boosteroid_alternate_route": "De voorkeursverbinding is mislukt. Na het aftellen probeert CloudNow een andere route naar deze sessie.",
+        "boosteroid_connect_now": "Nu verbinden",
         "boosteroid_still_playing": "Speel je nog?",
         "keep_playing": "Blijven spelen",
         "end_session_message": "Hiermee wordt je streamsessie beëindigd. Gebruik Game verlaten om later terug te keren.",

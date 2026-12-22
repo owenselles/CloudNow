@@ -852,6 +852,8 @@ actor AppPersistenceStore {
         case .boosteroid:
             credentialResetGenerations.withLock { $0.boosteroid &+= 1 }
             preferences.removeObject(forKey: BoosteroidMode.preferenceKey)
+            preferences.removeObject(forKey: BoosteroidBitrate.preferenceKey)
+            preferences.removeObject(forKey: BoosteroidCodecPreference.preferenceKey)
             credentialsRemoved = removeBoosteroidCredential()
         case .geForceNow:
             credentialResetGenerations.withLock { generations in
