@@ -100,6 +100,8 @@ jobs:
   lint:
     needs: authorize
     uses: ./.github/workflows/lint.yml
+    with:
+      use_intel: true
     permissions:
       contents: read
 
@@ -113,7 +115,7 @@ jobs:
 
   build:
     needs: authorize
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 120
     permissions:
       contents: read

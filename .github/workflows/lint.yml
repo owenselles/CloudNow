@@ -6,13 +6,18 @@ on:
   push:
     branches: [main]
   workflow_call:
+    inputs:
+      use_intel:
+        description: Use the Intel macOS pool for Beta validation
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   lint:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.use_intel && 'macos-26-intel' || 'macos-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -22,6 +27,10 @@ jobs:
 
       - name: Verify checked-out commit
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Select the Beta toolchain for Intel SourceKit
+        if: ${{ inputs.use_intel }}
+        run: echo 'DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer' >> "$GITHUB_ENV"
 
       - name: Install SwiftFormat 0.62.1
         run: |

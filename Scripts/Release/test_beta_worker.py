@@ -1,5 +1,7 @@
+from contextlib import redirect_stdout
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -7,7 +9,7 @@ import stat
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import ANY, call, patch
 import zipfile
 
 
@@ -22,6 +24,21 @@ BASE = "a" * 40
 SOURCE = "b" * 40
 BRANCH = f"feat/beta-{PARENT}"
 DIGEST = "c" * 64
+REF = {"ref": f"refs/heads/{BRANCH}", "object": {"type": "commit", "sha": SOURCE}}
+NO_RUNNER = {"annotation_level": "failure",
+             "message": "The job was not acquired by Runner of type hosted even after multiple attempts"}
+
+
+def job_records(*unassigned):
+    jobs = []
+    for job_id, name in enumerate(sorted(worker.JOBS), start=1):
+        job = {"id": job_id, "name": name, "status": "completed", "conclusion": "success"}
+        if name in unassigned:
+            job.update(conclusion="cancelled", runner_id=0, runner_name="", steps=[])
+        elif unassigned and name == "handoff":
+            job.update(conclusion="skipped")
+        jobs.append(job)
+    return jobs
 
 
 def run_record():
@@ -55,6 +72,22 @@ def artifact_record():
 
 
 class WorkerIdentityTests(unittest.TestCase):
+    def test_only_beta_uses_intel_for_lint_archive_and_signing(self):
+        workflows = Path(__file__).resolve().parents[2] / ".github" / "workflows"
+        build = (workflows / "beta-worker.yml").read_text(encoding="utf-8")
+        signing = (workflows / "testflight.yml").read_text(encoding="utf-8")
+        lint = (workflows / "lint.yml").read_text(encoding="utf-8")
+        tests = (workflows / "tests.yml").read_text(encoding="utf-8")
+        coordinator = (workflows / "pr-beta-release.yml").read_text(encoding="utf-8")
+        self.assertIn("checks: read", coordinator.split("\n  worker:\n")[1].split("\n  codeql_gate:\n")[0])
+        self.assertIn("use_intel: true", build.split("\n  lint:\n")[1].split("\n  scan:\n")[0])
+        self.assertIn("inputs.use_intel && 'macos-26-intel' || 'macos-latest'", lint)
+        self.assertIn("DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer", lint)
+        self.assertIn("runs-on: macos-26-intel", build.split("\n  build:\n")[1])
+        self.assertIn("needs.authorize.outputs.mode == 'beta' && 'macos-26-intel' || 'macos-26'", signing)
+        self.assertIn("runs-on: macos-26\n", signing.split("\n  build:\n")[1].split("\n  release:\n")[0])
+        self.assertIn("runs-on: macos-26\n", tests)
+
     def test_beta_maps_every_protected_testflight_secret(self):
         workflows = Path(__file__).resolve().parents[2] / ".github" / "workflows"
         coordinator = (workflows / "pr-beta-release.yml").read_text(encoding="utf-8")
@@ -101,19 +134,40 @@ class WorkerIdentityTests(unittest.TestCase):
                 worker.validate_run({**run_record(), field: invalid}, RUN, WORKFLOW, BRANCH, SOURCE)
 
     def test_expected_jobs_must_all_finish_successfully(self):
-        jobs = [{"name": name, "status": "completed", "conclusion": "success"} for name in sorted(worker.JOBS)]
-        worker.validate_jobs(jobs)
+        jobs = job_records()
+        worker.validate_jobs(jobs, "success")
         for invalid in (jobs[:-1], [*jobs, jobs[0]], [{**jobs[0], "conclusion": "failure"}, *jobs[1:]],
                         [{**jobs[0], "status": "in_progress"}, *jobs[1:]]):
             with self.assertRaises(worker.WorkerError):
-                worker.validate_jobs(invalid)
+                worker.validate_jobs(invalid, "success")
 
     def test_wait_rejects_failed_worker_without_accepting_artifacts(self):
-        with patch.object(worker, "api", return_value={**run_record(), "conclusion": "failure"}), \
-             patch.object(worker, "api_pages") as pages:
+        with redirect_stdout(io.StringIO()), \
+             patch.object(worker, "api", return_value={**run_record(), "conclusion": "failure"}), \
+             patch.object(worker, "api_pages", return_value=job_records()) as pages:
             with self.assertRaises(worker.WorkerError):
-                worker.wait_for_worker(RUN, WORKFLOW, BRANCH, SOURCE)
-            pages.assert_not_called()
+                worker.wait_for_worker(RUN, WORKFLOW, BRANCH, SOURCE, float("inf"))
+            pages.assert_called_once_with(f"actions/runs/{RUN}/attempts/1/jobs", "jobs")
+
+    def test_only_confirmed_allocation_failures_can_retry(self):
+        for conclusion, annotations, changes in (
+            ("cancelled", [NO_RUNNER], {}),
+            ("failure", [], {}),
+            ("failure", [{**NO_RUNNER, "annotation_level": "notice"}], {}),
+            ("failure", [{**NO_RUNNER, "message": "Cancelled by user"}], {}),
+            ("failure", [NO_RUNNER, {**NO_RUNNER, "message": "Other error"}], {}),
+            ("failure", [NO_RUNNER], {"build": {"runner_id": 123}}),
+            ("failure", [NO_RUNNER], {"build": {"steps": [{"name": "Checkout"}]}}),
+            ("failure", [NO_RUNNER], {"tests / tests": {"conclusion": "failure"}}),
+            ("failure", [NO_RUNNER], {"authorize": {"conclusion": "failure"}}),
+            ("failure", [NO_RUNNER], {"handoff": {"conclusion": "failure"}}),
+        ):
+            jobs = [{**job, **changes.get(job["name"], {})} for job in job_records("build")]
+            with self.subTest(conclusion=conclusion, annotations=annotations, changes=changes), \
+                 patch.object(worker, "api", return_value=annotations):
+                with self.assertRaises(worker.WorkerError) as error:
+                    worker.validate_jobs(jobs, conclusion)
+                self.assertNotIsInstance(error.exception, worker.RunnerUnavailable)
 
     def test_cancel_verifies_run_and_skips_completed_run(self):
         with patch.object(worker, "api", return_value=run_record()) as api:
@@ -146,9 +200,8 @@ class WorkerIdentityTests(unittest.TestCase):
                 "VERSION": "1.2", "BUILD_NUMBER": "12.1", "RUNNER_TEMP": temporary}
 
     def test_dispatch_pins_the_ref_and_uses_the_returned_run_id(self):
-        ref = {"ref": f"refs/heads/{BRANCH}", "object": {"type": "commit", "sha": SOURCE}}
-        responses = [ref, {"workflow_run_id": RUN}]
-        with tempfile.TemporaryDirectory() as temporary, \
+        responses = [REF, {"workflow_run_id": RUN}]
+        with tempfile.TemporaryDirectory() as temporary, redirect_stdout(io.StringIO()), \
              patch.dict(os.environ, self.coordinator_environment(temporary), clear=True), \
              patch.object(worker, "get_worker_workflow_id", return_value=WORKFLOW), \
              patch.object(worker, "api", side_effect=responses) as api, \
@@ -161,9 +214,68 @@ class WorkerIdentityTests(unittest.TestCase):
                                           "source_sha": SOURCE, "version": "1.2", "build_number": "12.1"},
             })
             output.assert_called_once_with("worker_run_id", RUN)
-            wait.assert_called_once_with(RUN, WORKFLOW, BRANCH, SOURCE)
+            wait.assert_called_once_with(RUN, WORKFLOW, BRANCH, SOURCE, ANY)
             handoff.assert_called_once_with(RUN, PARENT, BRANCH, BASE, SOURCE, "1.2", "12.1",
                                             Path(temporary) / "beta-worker")
+
+    def test_capacity_failure_dispatches_fresh_worker_and_only_accepts_its_handoff(self):
+        jobs = job_records("build", "tests / tests", "lint / lint")
+        annotations = [NO_RUNNER, {"annotation_level": "notice", "message": "Capacity constraints"}]
+        responses = [REF, {"workflow_run_id": RUN}, {**run_record(), "conclusion": "failure"},
+                     annotations, annotations, annotations, REF, {"workflow_run_id": RUN + 1},
+                     {**run_record(), "id": RUN + 1}]
+        with tempfile.TemporaryDirectory() as temporary, redirect_stdout(io.StringIO()) as log, \
+             patch.dict(os.environ, self.coordinator_environment(temporary), clear=True), \
+             patch.object(worker, "get_worker_workflow_id", return_value=WORKFLOW), \
+             patch.object(worker, "api", side_effect=responses) as api, \
+             patch.object(worker, "api_pages", side_effect=[jobs, job_records()]), \
+             patch.object(worker, "write_output") as output, patch.object(worker.time, "sleep") as sleep, \
+             patch.object(worker, "verify_handoff") as handoff:
+            worker.dispatch()
+            self.assertIn("::warning::GitHub could not assign hosted runners", log.getvalue())
+            sleep.assert_called_once_with(worker.RETRY_DELAY_SECONDS)
+            dispatches = [entry for entry in api.call_args_list if entry.args[1:2] == ("POST",)]
+            self.assertEqual(len(dispatches), 2)
+            self.assertEqual(dispatches[0], dispatches[1])
+            for job in jobs:
+                if job["conclusion"] == "cancelled":
+                    api.assert_any_call(f"check-runs/{job['id']}/annotations?per_page=100")
+            self.assertEqual(output.call_args_list, [call("worker_run_id", RUN), call("worker_run_id", RUN + 1)])
+            handoff.assert_called_once_with(RUN + 1, PARENT, BRANCH, BASE, SOURCE, "1.2", "12.1",
+                                            Path(temporary) / "beta-worker")
+
+    def test_recovery_is_bounded_and_rechecks_ref_and_run_id(self):
+        moved = {**REF, "object": {"type": "commit", "sha": BASE}}
+        for retry, expected, waits in (([moved], "integration ref", 1),
+                                       ([REF, {"workflow_run_id": RUN}], "run ID", 1),
+                                       ([REF, {"workflow_run_id": RUN + 1}], "no runner", 2)):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as temporary, \
+                 redirect_stdout(io.StringIO()), \
+                 patch.dict(os.environ, self.coordinator_environment(temporary), clear=True), \
+                 patch.object(worker, "get_worker_workflow_id", return_value=WORKFLOW), \
+                 patch.object(worker, "api", side_effect=[REF, {"workflow_run_id": RUN}, *retry]), \
+                 patch.object(worker, "write_output"), patch.object(worker.time, "sleep") as sleep, \
+                 patch.object(worker, "wait_for_worker", side_effect=worker.RunnerUnavailable("no runner")) as wait, \
+                 patch.object(worker, "verify_handoff") as handoff:
+                with self.assertRaisesRegex(worker.WorkerError, expected):
+                    worker.dispatch()
+                self.assertEqual(wait.call_count, waits)
+                self.assertEqual(wait.call_args_list[0].args[-1], wait.call_args_list[-1].args[-1])
+                sleep.assert_called_once()
+                handoff.assert_not_called()
+
+    def test_no_retry_when_wait_budget_exhausted(self):
+        with tempfile.TemporaryDirectory() as temporary, redirect_stdout(io.StringIO()), \
+             patch.dict(os.environ, self.coordinator_environment(temporary), clear=True), \
+             patch.object(worker, "get_worker_workflow_id", return_value=WORKFLOW), \
+             patch.object(worker, "dispatch_worker", return_value=RUN) as start, \
+             patch.object(worker.time, "monotonic", side_effect=[0, worker.WAIT_SECONDS - 1]), \
+             patch.object(worker.time, "sleep") as sleep, \
+             patch.object(worker, "wait_for_worker", side_effect=worker.RunnerUnavailable("no runner")):
+            with self.assertRaises(worker.RunnerUnavailable):
+                worker.dispatch()
+            start.assert_called_once()
+            sleep.assert_not_called()
 
     def test_dispatch_rejects_moved_integration_ref(self):
         ref = {"ref": f"refs/heads/{BRANCH}", "object": {"type": "commit", "sha": BASE}}
