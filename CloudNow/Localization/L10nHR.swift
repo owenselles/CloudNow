@@ -265,6 +265,8 @@ enum L10nHR {
         "server_took_too_long": "Poslužitelju je trebalo previše dugo da odgovori.",
         "end_session_title": "Završiti sesiju?",
         "end_session": "Završi sesiju",
+        "boosteroid_alternate_route": "Željena veza nije uspjela. Nakon odbrojavanja CloudNow će pokušati drugom rutom do ove sesije.",
+        "boosteroid_connect_now": "Poveži se odmah",
         "boosteroid_still_playing": "Igrate li još uvijek?",
         "keep_playing": "Nastavi igrati",
         "end_session_message": "Ovo će završiti vašu sesiju streaminga. Za povratak kasnije upotrijebite Napusti igru.",

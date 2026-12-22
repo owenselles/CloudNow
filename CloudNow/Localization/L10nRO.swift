@@ -291,6 +291,8 @@ enum L10nRO {
         "server_took_too_long": "Serverul a răspuns prea târziu.",
         "end_session_title": "Terminați sesiunea?",
         "end_session": "Termină sesiunea",
+        "boosteroid_alternate_route": "Conexiunea preferată a eșuat. La finalul numărătorii inverse, CloudNow va încerca o altă rută către această sesiune.",
+        "boosteroid_connect_now": "Conectează-te acum",
         "boosteroid_still_playing": "Mai joci?",
         "keep_playing": "Continuă să joci",
         "end_session_message": "Aceasta va încheia sesiunea ta de streaming. Pentru a reveni mai târziu, folosește Părăsește jocul.",

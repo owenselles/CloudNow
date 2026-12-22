@@ -2,6 +2,29 @@
 
 **The native TV route explicitly requests 1080p, 1440p or 2160p and implements H.264, HEVC and AV1 playback.** The client chooses the resolution before opening the control socket. It advertises a codec and HDR capability when the server requests status, then configures the decoder from the server’s reply. The default and decoder frame-rate hint are 60 fps. These are properties of build 20609, with no live session or physical display measurement in this trace.
 
+## Enabling and verifying H.265
+
+**A fresh Android TV installation offers H.264.** Before Play, open **Settings → Stream Quality → Video codec** and select **Enable H.265 codec if available**. To test HEVC specifically on build 20609, leave AV1 off. Keep HDR off for SDR. Resolution and codec are independent in this build, so 1080p can request HEVC and selecting 4K alone still permits AVC. Boosteroid describes H.265 as taking priority when enabled. The APK resolves the two-switch case more specifically by testing eligible AV1 first. [Boosteroid codec defaults](https://help.boosteroid.com/en/content/supported-streaming-codecs) · [TV settings](https://help.boosteroid.com/en/content/how-to-change-stream-resolution-and-codec-on-tv)
+
+The checkbox starts unchecked in the layout. `lc1` reads `H265_SUPPORT` with default false, and `jc1` writes that local preference. The codec travels in the native `stream/status` reply to `stream/getstatus`. For HEVC SDR the relevant fields are `params.codec="h265"`, `hdr=false`, `proto=5`, `framerate_max=60` and automatic `bitrate_max=0`. The client sends a single codec name. The Android preference keys stay local. The enqueue, start, details and client-added native URL parameters require no extra codec flag.
+
+| What the client observes | Offer in `ob1.a` |
+|---|---|
+| Both optional preferences off, or a saved `DECODER_ERROR` | `h264` |
+| AV1 enabled with an eligible decoder and no error flag | `av1`, including when HEVC is also enabled |
+| AV1 disabled or unavailable, HEVC enabled and eligible, no error flag | `h265` |
+| Neither enabled option has a usable decoder | `h264` |
+
+Two details matter when an enabled switch still produces AVC. First, `dr` can exclude an HEVC decoder based on its name, hardware classification, latency features or performance relative to AVC. Its special override for a dimension **above 4096** never applies to 3840 × 2160. Second, `p11.c` can set `DECODER_ERROR` after more than 20 failed checks for a configured decoder. The startup path in `cb1.run` clears the flag. The subsequent server `stream/setstatus.value.codec` identifies the selected codec. Record the offer and reply separately when diagnosing a fallback.
+
+### CloudNow on Apple TV
+
+In the inspected CloudNow implementation, **Boosteroid → Settings → Stream Quality → Resolution** saves a combined preset in `boosteroid.stream.resolution`. The default 1080p preset offers AVC. The 1440p60 and 2160p60 SDR presets offer HEVC when the current output dimensions, maximum frame rate of at least 60 Hz and hardware HEVC support qualify. An unavailable saved mode resolves to 1080p AVC. The pause menu sends only `screenSize`, so lowering the size within a higher preset does not explicitly renegotiate the codec. In **Standard** statistics, check **HEVC** or **AVC** alongside decoded dimensions. An earlier physical 2160p60 report omitted that codec reading. [Mode selection](../../CloudNow/UI/BoosteroidServiceView.swift) · [Negotiation](../../CloudNow/Boosteroid/BoosteroidNativeTransport.swift) · [Statistics](../../CloudNow/UI/BoosteroidPlayerView.swift) · [Device record](validation.md)
+
+An offline Swift probe exercised the extracted mode and status branches for all three launch presets and 18 combinations of server codec and HDR flag. Both higher presets accepted SDR H.265 and SDR H.264 fallback. The 1080p preset accepted only SDR H.264. All rejected AV1 and HDR. For Android-style 1080p HEVC, separate the codec preference from resolution, gate HEVC by hardware support, and use that decision in both the offer and reply validation. Drive the decoder from the accepted server choice. Test the same launch size with both preferences and a server fallback. A 4K decode alone cannot establish the codec used by a particular live session.
+
+Game audio follows its own path. Both Android TV receivers feed the same Opus decoder at 48 kHz stereo. No audio setting is required for HEVC. [Audio receiver and decoder](android-tv-2.6.9-audio.md) · [CloudNow Opus decoder](../../CloudNow/Boosteroid/BoosteroidOpusDecoder.swift)
+
 ## Resolution from settings to the screen
 
 | Setting in TV app | Persisted maximum | Native launch dimensions | Network-test reference |

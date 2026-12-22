@@ -260,6 +260,8 @@ enum L10nJA {
         "server_took_too_long": "サーバーの応答が遅すぎました。",
         "end_session_title": "セッションを終了しますか？",
         "end_session": "セッションを終了",
+        "boosteroid_alternate_route": "優先接続に失敗しました。カウントダウンが終了すると、CloudNow は別の経路でこのセッションへの接続を試みます。",
+        "boosteroid_connect_now": "今すぐ接続",
         "boosteroid_still_playing": "まだプレイしていますか？",
         "keep_playing": "プレイを続ける",
         "end_session_message": "ストリーミングセッションを終了します。後で戻る場合は「ゲームを離れる」を使用してください。",

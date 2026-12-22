@@ -1,6 +1,7 @@
 import CoreVideo
 import Foundation
 import Observation
+import os
 
 /// Mutations complete before cancellation reconciles their result. Only an explicit queue rejection,
 /// an acknowledged dequeue before start, or a scoped terminal VM observation releases the lease.
@@ -21,6 +22,11 @@ final class BoosteroidPlayer: Identifiable {
     private enum Ownership { case local, queue, restoredQueue, starting, allocated(BoosteroidAllocation.Start) }
     let id = UUID()
     let mode: BoosteroidMode
+    private let qualityDefaults: UserDefaults
+    private(set) var bitrate: BoosteroidBitrate
+    private(set) var requestedSize: BoosteroidMode
+    private(set) var receivedBitsPerSecond: Int?
+    private(set) var roundTripMilliseconds: Int?
     let recoveryGameLabel: String
     private(set) var recoveryTarget: RecoveryTarget?
     private let cleanupTimeout: Duration
@@ -150,6 +156,24 @@ final class BoosteroidPlayer: Identifiable {
     private var ownership = Ownership.local
     private var nextEndIntent: (id: UUID, intent: EndIntent)?
     private var rejoinID: UUID?
+    struct GatewayPrompt: Identifiable {
+        let id = UUID()
+        let interval: ClosedRange<Date>
+        fileprivate let decision = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+
+        init() {
+            let now = Date.now
+            interval = now ... now.addingTimeInterval(20)
+        }
+    }
+
+    private typealias GatewayPlan = BoosteroidAllocation.GatewayPlan
+    private(set) var gatewayPrompt: GatewayPrompt?
+    @ObservationIgnored private var gatewayTask: Task<Void, Never>?
+    private var remainingGateways: [URL] = []
+    private var retriedLostConnection = false
+    private var secondaryTier: GatewayPlan?
+    private let waitForGatewayChoice: @MainActor () async throws -> Void
     private var connectionID = UUID()
     private let makeFlow: @Sendable (String, UInt16) throws -> any BoosteroidMediaFlow
     private let makeSocket: @Sendable (URL) -> any BoosteroidControlSocket
@@ -184,12 +208,15 @@ final class BoosteroidPlayer: Identifiable {
 
     init(allocation: BoosteroidAllocation, coordinator: CloudSessionCoordinator, persistence: AppPersistenceStore, mode: BoosteroidMode, gameName: String? = nil, recoveryOnly: Bool = false, queueSilenceTimeout: Duration = .seconds(30), renewTokens: RenewTokens? = nil,
          cleanupTimeout: Duration = .seconds(20), waitForFrameProgress: @escaping @MainActor () async throws -> Void = { try await Task.sleep(for: .seconds(30)) },
+         waitForGatewayChoice: @escaping @MainActor () async throws -> Void = { try await Task.sleep(for: .seconds(20)) },
          waitForActivityExpiry: @escaping @MainActor (ContinuousClock.Instant) async throws -> Void = { try await Task.sleep(until: $0, clock: .continuous) },
+         qualityDefaults: UserDefaults = .standard,
          makeSocket: @escaping @Sendable (URL) -> any BoosteroidControlSocket = { BoosteroidSocket(url: $0) },
          makeFlow: @escaping @Sendable (String, UInt16) throws -> any BoosteroidMediaFlow = { try BoosteroidDatagramFlow(host: $0, port: $1) })
     {
         self.cleanupTimeout = cleanupTimeout
         self.waitForActivityExpiry = waitForActivityExpiry
+        self.waitForGatewayChoice = waitForGatewayChoice
         self.waitForFrameProgress = waitForFrameProgress
         self.makeFlow = makeFlow
         self.makeSocket = makeSocket
@@ -197,6 +224,9 @@ final class BoosteroidPlayer: Identifiable {
         self.coordinator = coordinator
         self.persistence = persistence
         self.mode = mode
+        self.qualityDefaults = qualityDefaults
+        requestedSize = mode
+        bitrate = BoosteroidBitrate(qualityDefaults.integer(forKey: BoosteroidBitrate.preferenceKey))
         recoveryGameLabel = gameName ?? "#\(allocation.gameID)"
         self.renewTokens = renewTokens
         self.queueSilenceTimeout = queueSilenceTimeout
@@ -406,11 +436,11 @@ final class BoosteroidPlayer: Identifiable {
     private func connect(start: BoosteroidAllocation.Start, sink: @escaping @Sendable (CVPixelBuffer) -> Void) async throws {
         operation = "details/gateway"
         let deadline = ContinuousClock.now + .seconds(30)
-        let url: URL
+        let plan: GatewayPlan
         while true {
             guard !ending else { return }
             do {
-                url = try await read { try await $0.controlURL(for: start, width: mode.width, height: mode.height) }
+                plan = try await read { try await $0.gatewayPlan(for: start, width: mode.width, height: mode.height) }
                 break
             } catch BoosteroidError.detailsPending where deadline > .now {
                 try await Task.sleep(for: .seconds(1))
@@ -420,27 +450,121 @@ final class BoosteroidPlayer: Identifiable {
         }
         guard !ending else { return }
         try Task.checkCancellation()
-        operation = "native/socket"
-        peer = try coordinator.attachLocalPeer(for: .boosteroid)
         if stage != .rejoining {
             stage = .connecting
         }
+        selectGateway(plan: plan, sink: sink)
+    }
+
+    func connectAlternate(_ prompt: GatewayPrompt) {
+        guard prompt.id == gatewayPrompt?.id, !ending else { return }
+        prompt.decision.continuation.yield()
+        prompt.decision.continuation.finish()
+    }
+
+    func endAtGatewayPrompt(_ prompt: GatewayPrompt) async {
+        guard prompt.id == gatewayPrompt?.id, !ending else { return }
+        cancelGatewaySelection()
+        await requestEnd(.discover)
+    }
+
+    private func confirmAlternate() async throws {
+        let prompt = GatewayPrompt()
+        gatewayPrompt = prompt
+        let timer = Task { [waitForGatewayChoice] in
+            try await waitForGatewayChoice()
+            try Task.checkCancellation()
+            prompt.decision.continuation.yield()
+        }
+        defer {
+            timer.cancel()
+            prompt.decision.continuation.finish()
+            if gatewayPrompt?.id == prompt.id {
+                gatewayPrompt = nil
+            }
+        }
+        for await _ in prompt.decision.stream {
+            try Task.checkCancellation()
+            return
+        }
+        throw CancellationError()
+    }
+
+    private func cancelGatewaySelection() {
+        gatewayTask?.cancel()
+        gatewayTask = nil
+        gatewayPrompt?.decision.continuation.finish()
+        gatewayPrompt = nil
+        remainingGateways = []
+        secondaryTier = nil
+    }
+
+    /// Probe only service-issued routes for this lease. No queue or start writes on failover.
+    private func selectGateway(plan: GatewayPlan? = nil, sink: @escaping @Sendable (CVPixelBuffer) -> Void) {
+        let attempt = UUID()
+        connectionID = attempt
+        gatewayTask = Task { [self] in
+            do {
+                try Task.checkCancellation()
+                if let mediaDrain {
+                    try await withBoosteroidTimeout(cleanupTimeout) { try await mediaDrain.wait() }
+                    try Task.checkCancellation()
+                    self.mediaDrain = nil
+                }
+                if let plan {
+                    let priority = !plan.priority.isEmpty
+                    let ranked = try await allocation.rankedGateways(plan, priority: priority)
+                    try Task.checkCancellation()
+                    remainingGateways = ranked
+                    secondaryTier = priority && !plan.secondary.isEmpty ? plan : nil
+                }
+                if remainingGateways.isEmpty, let secondaryTier {
+                    self.secondaryTier = nil
+                    try await confirmAlternate()
+                    let ranked = try await allocation.rankedGateways(secondaryTier, priority: false)
+                    try Task.checkCancellation()
+                    remainingGateways = ranked
+                }
+                guard connectionID == attempt, !ending, awaitingFirstFrame else { return }
+                guard !remainingGateways.isEmpty else { throw URLError(.cannotConnectToHost) }
+                let url = remainingGateways.removeFirst()
+                try openGateway(url, sink: sink)
+                gatewayTask = nil
+            } catch {
+                guard !Task.isCancelled, connectionID == attempt, !ending else { return }
+                launchDiagnostic = BoosteroidError.diagnostic("details/gateway", error)
+                stage = .cleanupRequired
+                releaseMedia()
+            }
+        }
+    }
+
+    private func openGateway(_ url: URL, sink: @escaping @Sendable (CVPixelBuffer) -> Void) throws {
+        operation = "native/socket"
+        peer = try coordinator.attachLocalPeer(for: .boosteroid)
         let socket = makeSocket(url)
         control = socket
         let connectionID = UUID()
         self.connectionID = connectionID
+        let quality = BoosteroidSessionQuality(mode: mode, defaults: qualityDefaults)
+        bitrate = quality.bitrate
         let native = BoosteroidNativeTransport(socket: socket, mode: mode, present: sink, menu: { [weak self] in self?.toggleMenu() },
                                                ready: { [weak self] in
                                                    guard let self, self.connectionID == connectionID, !ending, awaitingFirstFrame else { return }
                                                    startupProgress = nil
+                                                   remainingGateways = []
+                                                   secondaryTier = nil
                                                    stage = .playing
+                                                   if requestedSize != mode {
+                                                       self.native?.requestSize(requestedSize)
+                                                   }
                                                    monitorPlayback(connectionID: connectionID)
                                                }, failure: { [weak self] in self?.mediaFailed(connectionID: connectionID) }, keyboard: { [weak self] in self?.openKeyboard() },
                                                keyboardSymbolChanged: { [weak self] symbol in
                                                    guard let self, self.connectionID == connectionID else { return }
                                                    keyboardButtonSymbol = symbol
                                                }, startupProgress: { [weak self] percent in self?.receivedProgress(percent, connectionID: connectionID) },
-                                               activityRequested: { [weak self] in self?.requestActivity(minutes: $0, connectionID: connectionID) }, makeFlow: makeFlow)
+                                               activityRequested: { [weak self] in self?.requestActivity(minutes: $0, connectionID: connectionID) }, quality: quality, makeFlow: makeFlow)
         self.native = native
         reader = Task {
             do { try await native.run() } catch { mediaFailed(error, connectionID: connectionID) }
@@ -485,6 +609,26 @@ final class BoosteroidPlayer: Identifiable {
 
     private func mediaFailed(_ error: Error = BoosteroidError.invalidResponse, connectionID: UUID) {
         guard self.connectionID == connectionID, !ending, awaitingFirstFrame || stage == .playing else { return }
+        if awaitingFirstFrame, startupProgress == nil, (error as? URLError)?.code != .timedOut,
+           !remainingGateways.isEmpty || secondaryTier != nil, let surface
+        {
+            let reason = BoosteroidError.diagnostic("startup", error)
+            Logger(subsystem: "com.owenselles.CloudNow2", category: "BoosteroidGateway").debug("failover=\(reason, privacy: .public)")
+            releaseMedia(keepingRoutes: true)
+            selectGateway(sink: surface.nativeFrameSink())
+            return
+        }
+        // Only a dropped control connection may trigger automatic reattachment.
+        // Never reinterpret a remote termination or a save-loading timeout as a route change.
+        if stage == .playing, !retriedLostConnection, (error as? URLError)?.code == .networkConnectionLost,
+           case let .allocated(start) = ownership
+        {
+            retriedLostConnection = true
+            stage = .cleanupRequired
+            releaseMedia()
+            rejoin(expectedSessionID: start.sessionId, automatic: true)
+            return
+        }
         let operation: String = if stage == .playing, let report = native?.reception, report.decoded == 0 {
             report.silence >= .seconds(1) ? "native/video-udp" : "native/video-decoder"
         } else {
@@ -502,6 +646,8 @@ final class BoosteroidPlayer: Identifiable {
         lastMetricsTime = nil
         lastMetricsSample = 0
         presentedFPS = nil
+        receivedBitsPerSecond = nil
+        roundTripMilliseconds = nil
         surface?.setDiagnosticsEnabled(stats != .off)
         guard stats != .off else { return }
         let id = diagnosticsID
@@ -518,10 +664,12 @@ final class BoosteroidPlayer: Identifiable {
     private func record(_ sample: VideoPipelineSnapshot, id: UUID) {
         guard id == diagnosticsID else { return }
         activeCodec = native?.codec
+        receivedBitsPerSecond = native?.reception?.bitrate
+        roundTripMilliseconds = native?.roundTripMilliseconds
         decodedAudioRate = native?.decodedAudioRate
         if stats == .standard {
             native?.logAudioDiagnostics()
-            native?.logVideoDiagnostics(displayedFPS: presentedFPS)
+            native?.logVideoDiagnostics(displayedFPS: presentedFPS, format: decodedFormat)
         }
         guard sample.avMetricSamples > lastMetricsSample else { return }
         let now = ProcessInfo.processInfo.systemUptime
@@ -532,8 +680,18 @@ final class BoosteroidPlayer: Identifiable {
         lastMetricsSample = sample.avMetricSamples
     }
 
-    func requestSize(_ size: BoosteroidMode) {
-        native?.requestSize(size)
+    func applyQuality(_ limit: BoosteroidBitrate, size: BoosteroidMode) -> Bool {
+        guard stage == .playing, let native, native.requestQuality(limit, size: requestedSize == size ? nil : size) else { return false }
+        if bitrate != limit {
+            bitrate = limit
+            qualityDefaults.set(limit.mbps, forKey: BoosteroidBitrate.preferenceKey)
+        }
+        requestedSize = size
+        return true
+    }
+
+    func setPresence(visible: Bool, focused: Bool) {
+        native?.setPresence(visible: visible, focused: focused)
     }
 
     var canRejoin: Bool {
@@ -595,9 +753,12 @@ final class BoosteroidPlayer: Identifiable {
         rejoin(expectedSessionID: nil)
     }
 
-    private func rejoin(expectedSessionID: String?) {
+    private func rejoin(expectedSessionID: String?, automatic: Bool = false) {
         guard canRejoin, let surface, let lease, !ending else { return }
         let sink = surface.nativeFrameSink()
+        if !automatic {
+            retriedLostConnection = false
+        }
         let attempt = UUID()
         rejoinID = attempt
         stage = .rejoining
@@ -621,12 +782,18 @@ final class BoosteroidPlayer: Identifiable {
                     try Task.checkCancellation()
                     self.mediaDrain = nil
                 }
+                if automatic {
+                    try await Task.sleep(for: .seconds(1))
+                }
                 operation = "rejoin/last-session"
                 let last = try await read { try await $0.lastSession() }
                 guard !ending, rejoinID == attempt else { return }
                 let start: BoosteroidAllocation.Start
                 switch ownership {
                 case let .allocated(owned):
+                    if automatic, last == nil {
+                        throw BoosteroidError.invalidResponse
+                    }
                     if let last, !(last.sessionId == owned.sessionId && last.appId == allocation.gameID && last.live) {
                         throw BoosteroidError.invalidResponse
                     }
@@ -700,6 +867,10 @@ final class BoosteroidPlayer: Identifiable {
 
     private func reconcile(forProviderSwitch: Bool = false) async -> Bool {
         ending = true
+        cancelGatewaySelection()
+        if operation == "details/gateway", case .allocated = ownership {
+            setup?.cancel()
+        }
         if let activityPrompt {
             dismissActivity(activityPrompt)
         }
@@ -954,7 +1125,10 @@ final class BoosteroidPlayer: Identifiable {
         }
     }
 
-    private func releaseMedia() {
+    private func releaseMedia(keepingRoutes: Bool = false) {
+        if !keepingRoutes {
+            cancelGatewaySelection()
+        }
         connectionID = UUID()
         if let activityPrompt {
             dismissActivity(activityPrompt)

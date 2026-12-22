@@ -261,6 +261,8 @@ enum L10nDA {
         "server_took_too_long": "Serveren tog for lang tid om at svare.",
         "end_session_title": "Afslut session?",
         "end_session": "Afslut session",
+        "boosteroid_alternate_route": "Den foretrukne forbindelse mislykkedes. CloudNow prøver en anden rute til denne session, når nedtællingen slutter.",
+        "boosteroid_connect_now": "Opret forbindelse nu",
         "boosteroid_still_playing": "Spiller du stadig?",
         "keep_playing": "Fortsæt med at spille",
         "end_session_message": "Dette afslutter din streamingsession. Brug Forlad spil for at vende tilbage senere.",

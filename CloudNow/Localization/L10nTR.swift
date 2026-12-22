@@ -291,6 +291,8 @@ enum L10nTR {
         "server_took_too_long": "Sunucunun yanıt vermesi çok uzun sürdü.",
         "end_session_title": "Oturum sonlandırılsın mı?",
         "end_session": "Oturumu sonlandır",
+        "boosteroid_alternate_route": "Tercih edilen bağlantı başarısız oldu. Geri sayım bittiğinde CloudNow bu oturum için başka bir rota deneyecek.",
+        "boosteroid_connect_now": "Şimdi Bağlan",
         "boosteroid_still_playing": "Hâlâ oynuyor musunuz?",
         "keep_playing": "Oynamaya devam et",
         "end_session_message": "Bu, yayın oturumunuzu sonlandırır. Daha sonra dönmek için Oyundan Ayrıl'ı kullanın.",

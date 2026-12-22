@@ -84,6 +84,8 @@ Android probes an assigned gateway. Without an assigned one it can use start-res
 
 ## Native control, media and input
 
+The table below describes Android TV protocol 5. See [Mac session negotiation](session-negotiation.md) for the protocol 3 fields, capability tests, runtime controls and CloudNow compatibility limits.
+
 C→S means client to gateway. S→C means gateway to client. Messages are JSON text on the native WebSocket except the UDP entries. Capitalization and top-level versus nested placement matter.
 
 | Direction and message | Payload and effect |

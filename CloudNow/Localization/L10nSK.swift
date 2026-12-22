@@ -291,6 +291,8 @@ enum L10nSK {
         "server_took_too_long": "Server odpovedal príliš dlho.",
         "end_session_title": "Ukončiť reláciu?",
         "end_session": "Ukončiť reláciu",
+        "boosteroid_alternate_route": "Preferované pripojenie zlyhalo. Po skončení odpočítavania skúsi CloudNow inú cestu k tejto relácii.",
+        "boosteroid_connect_now": "Pripojiť teraz",
         "boosteroid_still_playing": "Stále hráte?",
         "keep_playing": "Pokračovať v hraní",
         "end_session_message": "Týmto ukončíte reláciu streamovania. Ak sa chcete vrátiť neskôr, použite Opustiť hru.",

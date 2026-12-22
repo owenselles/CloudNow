@@ -286,6 +286,8 @@ enum L10nZHHans {
         "server_took_too_long": "服务器响应时间过长。",
         "end_session_title": "结束会话？",
         "end_session": "结束会话",
+        "boosteroid_alternate_route": "首选连接失败。倒计时结束后，CloudNow 将尝试通过其他线路连接到此会话。",
+        "boosteroid_connect_now": "立即连接",
         "boosteroid_still_playing": "您还在玩吗？",
         "keep_playing": "继续游戏",
         "end_session_message": "这将结束您的串流会话。如需稍后返回，请使用“离开游戏”。",

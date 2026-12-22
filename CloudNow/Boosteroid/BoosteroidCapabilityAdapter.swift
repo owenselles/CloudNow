@@ -9,7 +9,9 @@ nonisolated struct BoosteroidCapabilityAdapter: CloudGamingCapabilityProviding {
             account: .supported(.init(maximumAccounts: 1, persistsSignIn: true)),
             catalog: .supported(.init(filters: [], keepsUnavailableTitlesVisible: true, reasonedPlayability: false,
                                       supportsExplicitRefresh: true, supportsFavorites: false, supportsRecentlyPlayed: false)),
-            streamOptions: .unknown, input: .unknown, microphone: .unknown, session: .unknown, diagnostics: .unknown
+            streamOptions: .supported(.init(qualityControls: [.automatic, .resolution, .bitrate, .codec],
+                                            audioControls: [], hdrControls: [], supportsServiceConfirmedRegions: false)),
+            input: .unknown, microphone: .unknown, session: .unknown, diagnostics: .unknown
         )
     }
 }

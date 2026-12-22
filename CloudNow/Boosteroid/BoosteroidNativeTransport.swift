@@ -37,6 +37,10 @@ nonisolated enum BoosteroidMode: String, CaseIterable, Identifiable {
         }
     }
 
+    var label: String {
+        "\(height)p60 · SDR"
+    }
+
     var codec: BoosteroidVideoCodec {
         self == .fullHD ? .avc : .hevc
     }
@@ -60,11 +64,14 @@ nonisolated protocol BoosteroidMediaFlow: Sendable {
 extension BoosteroidMediaFlow {
     /// Keep a receive posted while VideoToolbox submits a picture. Preserve the
     /// arrival clock, skip stale backlog and cancel the producer with the consumer.
-    nonisolated func runVideo(socket: any BoosteroidControlSocket, buffered: Bool,
+    nonisolated func runVideo(socket: any BoosteroidControlSocket, buffered: Bool, stats: BoosteroidDatagramStats = .init(),
                               receive: @escaping @Sendable (Data, ContinuousClock.Instant) async throws -> Void) async throws
     {
         guard buffered else {
-            try await run(socket: socket) { try await receive($0, .now) }
+            try await run(socket: socket) { data in
+                guard stats.accepts(data) else { return }
+                try await receive(data, .now)
+            }
             return
         }
         let (packets, source) = AsyncThrowingStream<(Data, ContinuousClock.Instant), Error>.makeStream(bufferingPolicy: .bufferingNewest(360))
@@ -72,7 +79,7 @@ extension BoosteroidMediaFlow {
             group.addTask {
                 do {
                     try await self.run(socket: socket) { data in
-                        guard data.count == 1420 else { return }
+                        guard stats.accepts(data) else { return }
                         source.yield((data, .now))
                     }
                     source.finish()
@@ -201,7 +208,26 @@ final class BoosteroidNativeTransport {
     private let ready: () -> Void
     private var key: BoosteroidMediaKey?
     private var endpoint: Endpoint?
-    private(set) var codec: BoosteroidVideoCodec?
+    private(set) var quality: BoosteroidSessionQuality
+    private(set) var decision: BoosteroidSessionDecision?
+    private var datagrams = BoosteroidDatagramStats()
+    private var serverSize: (width: Int, height: Int)?
+    private let started = ContinuousClock.now
+    private var page: (visible: Bool, focused: Bool)?
+    var codec: BoosteroidVideoCodec? {
+        decision?.codec
+    }
+
+    var roundTripMilliseconds: Int? {
+        guard let duration = rtt.estimate(at: .now) else { return nil }
+        return Int(duration / .milliseconds(1))
+    }
+
+    private func trace(_ event: String) {
+        let elapsed = Int((ContinuousClock.now - started) / .milliseconds(1))
+        log.debug("Session +\(elapsed, privacy: .public)ms \(event, privacy: .public)")
+    }
+
     var decodedAudioRate: Double? {
         audio?.decodedAudioRate
     }
@@ -210,7 +236,6 @@ final class BoosteroidNativeTransport {
         audio?.logDiagnostics()
     }
 
-    private var version = 0
     private var tasks: [Task<Void, Never>] = []
     private var draining: Task<Void, Never>?
     private var audio: BoosteroidAudioPlayer?
@@ -254,6 +279,7 @@ final class BoosteroidNativeTransport {
          makeRumble: @escaping (GCController) -> BoosteroidRumble? = { BoosteroidRumble.forController($0) },
          duplicatePointer: Bool = UserDefaults.standard.bool(forKey: "boosteroid.experimental.udpPointer"),
          reportsEnabled: Bool = !UserDefaults.standard.bool(forKey: "boosteroid.disableReceptionReports"),
+         quality: BoosteroidSessionQuality? = nil,
          makeFlow: @escaping @Sendable (String, UInt16) throws -> any BoosteroidMediaFlow = { try BoosteroidDatagramFlow(host: $0, port: $1) })
     {
         self.activityRequested = activityRequested
@@ -267,6 +293,7 @@ final class BoosteroidNativeTransport {
         self.makeFlow = makeFlow
         self.socket = socket
         self.mode = mode
+        self.quality = quality ?? BoosteroidSessionQuality(mode: mode)
         self.present = present
         self.menu = menu
         self.ready = ready
@@ -310,7 +337,7 @@ final class BoosteroidNativeTransport {
                 }
             }
         }
-        queue(["type": "stream", "action": "page", "is_visible": true])
+        setPresence(visible: true, focused: true)
         while !closed {
             let data = try await socket.receive()
             guard !closed else { return }
@@ -395,31 +422,59 @@ final class BoosteroidNativeTransport {
         queue(["type": "settings", "action": "activity", "value": "I am here"])
     }
 
+    func setPresence(visible: Bool, focused: Bool) {
+        guard !closed, controls != nil, page?.visible != visible || page?.focused != focused else { return }
+        page = (visible, focused)
+        queue(["type": "stream", "action": "page", "is_visible": visible, "is_focus": focused])
+    }
+
+    /// Queue a confirmed edit as one ordered batch so a full writer cannot
+    /// apply just one half of a size and bitrate change.
+    func requestQuality(_ bitrate: BoosteroidBitrate, size: BoosteroidMode? = nil) -> Bool {
+        guard !closed, let controls else { return false }
+        var messages: [String] = []
+        if quality.bitrate != bitrate {
+            guard let limit = BoosteroidControlQueue.encode(["type": "stream", "action": "bitrate_max", "value": bitrate.bitsPerSecond]) else { return false }
+            messages.append(limit)
+        }
+        if let size {
+            guard size.width <= mode.width, let resize = BoosteroidControlQueue.encode(sizeMessage(size)) else { return false }
+            messages.append(resize)
+        }
+        guard !messages.isEmpty else { return true }
+        guard controls.enqueue(.init(messages: messages)) else { return false }
+        quality.bitrate = bitrate
+        trace("bitrate_max=\(bitrate.bitsPerSecond) requestedHeight=\(size?.height ?? 0)")
+        return true
+    }
+
+    private func sizeMessage(_ size: BoosteroidMode) -> [String: Any] {
+        ["type": "stream", "action": "screenSize", "value": ["width": size.width, "height": size.height]]
+    }
+
     func requestSize(_ size: BoosteroidMode) {
-        guard size.width <= mode.width else { return }
-        queue(["type": "stream", "action": "screenSize", "value": ["width": size.width, "height": size.height]])
+        guard !closed, size.width <= mode.width else { return }
+        queue(sizeMessage(size))
     }
 
     private func handle(_ data: Data) throws {
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         switch (object["type"] as? String, object["action"] as? String) {
         case ("stream", "getstatus"):
-            queue(["type": "stream", "action": "status", "value": "ok",
-                   "params": ["ver": "2.6.9", "proto": 5, "type": "tvOS", "gpu": "Apple", "codec": mode.codec.rawValue,
-                              "hdr": false, "framerate_max": 60, "bitrate_max": 0]])
-        case ("stream", "setstatus"):
-            let value: [String: Any]? = if let json = object["value"] as? String {
-                try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
-            } else {
-                object["value"] as? [String: Any]
+            trace("status codec=\(quality.codec.rawValue) fps=60 limit=\(quality.bitrate.bitsPerSecond) size=\(mode.width)x\(mode.height)")
+            queue(quality.status)
+        case ("settings", "streamIds"):
+            let fields = object["value"] as? [String: Any] ?? object
+            if let width = fields["width"] as? Int, let height = fields["height"] as? Int, width > 0, height > 0 {
+                serverSize = (width, height)
             }
-            guard let value, let name = (value["codec"] as? String)?.lowercased(),
-                  let codec = BoosteroidVideoCodec(rawValue: name), let version = value["proto"] as? Int,
-                  value["hdr"] as? Bool != true, codec == .avc || mode.codec == .hevc else { throw BoosteroidError.invalidResponse }
-            controls?.pointerInterval = value["mouse_drv"] as? Bool == true ? .milliseconds(5) : .milliseconds(1)
-            guard codec != self.codec || version != self.version else { return }
-            self.codec = codec
-            self.version = version
+        case ("stream", "setstatus"):
+            let next = try BoosteroidSessionDecision(value: object["value"], offered: quality.codec)
+            trace("setstatus codec=\(next.codec.rawValue) proto=\(next.version) fps=\(next.frameRate ?? 0) svc=\(next.svc ?? -1) mtu=\(next.mtu ?? 0)")
+            controls?.pointerInterval = next.mouseDriver ? .milliseconds(5) : .milliseconds(1)
+            let previous = decision
+            decision = next
+            guard next.codec != previous?.codec || next.version != previous?.version else { return }
             if gamepad == nil {
                 let gamepad = BoosteroidGamepad(controllers: controllers, send: { [weak self] in self?.queue($0) }, menu: menu, keyboard: keyboard, keyboardSymbolChanged: keyboardSymbolChanged, makeRumble: makeRumble)
                 self.gamepad = gamepad
@@ -438,6 +493,7 @@ final class BoosteroidNativeTransport {
             let next = try BoosteroidMediaKey(hex: hex)
             queue(["type": "stream", "action": "key", "value": "ok"])
             guard next != key else { return }
+            trace("key installed")
             key = next
             try configureMedia()
         case ("settings", "udpforward"):
@@ -446,6 +502,7 @@ final class BoosteroidNativeTransport {
                   let video = UInt16(exactly: v), let audio = UInt16(exactly: a), video > 0, audio > 0 else { throw BoosteroidError.invalidResponse }
             let next = Endpoint(ip: ip, video: video, audio: audio)
             guard next != endpoint else { return }
+            trace("UDP endpoint changed")
             endpoint = next
             try configureMedia()
         case ("controller", "connected"):
@@ -482,7 +539,10 @@ final class BoosteroidNativeTransport {
 
     private func configureMedia() throws {
         stopMedia()
-        guard let key, let endpoint, let codec else { return }
+        guard let key, let endpoint, let decision else { return }
+        let codec = decision.codec
+        let stats = BoosteroidDatagramStats()
+        datagrams = stats
         let epoch = generation
         let videoFlow = try makeFlow(endpoint.ip, endpoint.video)
         let audioFlow = try makeFlow(endpoint.ip, endpoint.audio)
@@ -493,11 +553,13 @@ final class BoosteroidNativeTransport {
         self.audio = audio
         let fence = BoosteroidPresentationEpoch()
         presentationEpoch = fence
-        let video = BoosteroidVideoDecoder(codec: codec, requireHardware: mode != .fullHD, present: { [weak self, present] buffer in
+        let video = BoosteroidVideoDecoder(codec: codec, requireHardware: mode != .fullHD || codec == .hevc, present: { [weak self, present] buffer in
             guard fence.submit(buffer, to: present) else { return }
             Task { @MainActor in
                 if let self, self.generation == epoch, !self.receivedFrame {
-                    self.receivedFrame = true; self.ready()
+                    self.trace("first frame")
+                    self.receivedFrame = true
+                    self.ready()
                 }
             }
         })
@@ -513,11 +575,11 @@ final class BoosteroidNativeTransport {
                 }
             }
         })
-        let version = version
+        let version = decision.version
         let buffered = UserDefaults.standard.bool(forKey: "boosteroid.experimental.videoReadAhead")
         tasks.append(Task { [weak self, socket] in
             do {
-                try await videoFlow.runVideo(socket: socket, buffered: buffered) { [weak self] data, arrival in
+                try await videoFlow.runVideo(socket: socket, buffered: buffered, stats: stats) { [weak self] data, arrival in
                     if await video.receive(data, key: key, arrival: arrival) {
                         await self?.requestKeyframe(epoch: epoch)
                     }
@@ -569,8 +631,12 @@ final class BoosteroidNativeTransport {
         }
     }
 
-    func logVideoDiagnostics(displayedFPS: Int?) {
+    func logVideoDiagnostics(displayedFPS: Int?, format: DecodedVideoFormat?) {
         guard let report = reception else { return }
+        let sizes = datagrams.snapshot
+        let dimensions = "server=\(serverSize?.width ?? 0)x\(serverSize?.height ?? 0) coded=\(format?.width ?? 0)x\(format?.height ?? 0)"
+        let packets = "probes=\(sizes.probes) largest=\(sizes.largestProbe) small=\(sizes.smaller) standard=\(sizes.expected) large=\(sizes.larger)"
+        log.debug("\(dimensions, privacy: .public) \(packets, privacy: .public)")
         let timing = "gap=\(report.peakGap) blocked=\(report.peakBlocked) processing=\(report.peakProcessing) queue=\(queueAge) rtt=\(String(describing: rtt.estimate(at: .now)))"
         let samples = "bps=\(report.bitrate) packetLoss=\(report.packetLoss) frameLoss=\(report.frameLoss) received=\(report.received) decoded=\(report.decoded) repaired=\(report.repaired) displayedFPS=\(displayedFPS ?? 0) silence=\(report.silence)"
         log.debug("\(samples, privacy: .public) \(timing, privacy: .public)")

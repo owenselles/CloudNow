@@ -261,6 +261,8 @@ enum L10nCS {
         "server_took_too_long": "Server odpovídal příliš dlouho.",
         "end_session_title": "Ukončit relaci?",
         "end_session": "Ukončit relaci",
+        "boosteroid_alternate_route": "Preferované připojení selhalo. Po skončení odpočtu zkusí CloudNow jinou cestu k této relaci.",
+        "boosteroid_connect_now": "Připojit nyní",
         "boosteroid_still_playing": "Stále hrajete?",
         "keep_playing": "Pokračovat ve hraní",
         "end_session_message": "Tímto ukončíte relaci streamování. Chcete-li se vrátit později, použijte Opustit hru.",

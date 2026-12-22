@@ -256,6 +256,8 @@ enum L10nES {
         "server_took_too_long": "El servidor tardó demasiado en responder.",
         "end_session_title": "¿Terminar sesión?",
         "end_session": "Terminar sesión",
+        "boosteroid_alternate_route": "Falló la conexión preferida. Al terminar la cuenta atrás, CloudNow probará otra ruta para esta sesión.",
+        "boosteroid_connect_now": "Conectar ahora",
         "boosteroid_still_playing": "¿Sigues jugando?",
         "keep_playing": "Seguir jugando",
         "end_session_message": "Esto finalizará tu sesión de transmisión. Para volver más tarde, usa Salir del juego.",

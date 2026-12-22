@@ -291,6 +291,8 @@ enum L10nTH {
         "server_took_too_long": "เซิร์ฟเวอร์ตอบสนองช้าเกินไป",
         "end_session_title": "จบเซสชัน?",
         "end_session": "จบเซสชัน",
+        "boosteroid_alternate_route": "การเชื่อมต่อหลักล้มเหลว เมื่อการนับถอยหลังสิ้นสุดลง CloudNow จะลองใช้เส้นทางอื่นสำหรับเซสชันนี้",
+        "boosteroid_connect_now": "เชื่อมต่อตอนนี้",
         "boosteroid_still_playing": "คุณยังเล่นอยู่ไหม",
         "keep_playing": "เล่นต่อ",
         "end_session_message": "การดำเนินการนี้จะสิ้นสุดเซสชันการสตรีมของคุณ หากต้องการกลับมาภายหลัง ให้ใช้ออกจากเกม",

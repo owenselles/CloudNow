@@ -291,6 +291,8 @@ enum L10nPL {
         "server_took_too_long": "Serwer zbyt długo odpowiadał.",
         "end_session_title": "Zakończyć sesję?",
         "end_session": "Zakończ sesję",
+        "boosteroid_alternate_route": "Preferowane połączenie nie powiodło się. Po zakończeniu odliczania CloudNow wypróbuje inną trasę do tej sesji.",
+        "boosteroid_connect_now": "Połącz teraz",
         "boosteroid_still_playing": "Nadal grasz?",
         "keep_playing": "Kontynuuj grę",
         "end_session_message": "Spowoduje to zakończenie sesji streamingu. Aby wrócić później, użyj opcji Opuść grę.",

@@ -265,6 +265,8 @@ enum L10nID {
         "server_took_too_long": "Server terlalu lama merespons.",
         "end_session_title": "Akhiri sesi?",
         "end_session": "Akhiri sesi",
+        "boosteroid_alternate_route": "Koneksi pilihan gagal. Setelah hitung mundur selesai, CloudNow akan mencoba rute lain ke sesi ini.",
+        "boosteroid_connect_now": "Hubungkan Sekarang",
         "boosteroid_still_playing": "Masih bermain?",
         "keep_playing": "Tetap bermain",
         "end_session_message": "Ini akan mengakhiri sesi streaming Anda. Untuk kembali nanti, gunakan Tinggalkan Game.",

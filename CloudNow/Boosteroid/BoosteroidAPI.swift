@@ -66,6 +66,7 @@ nonisolated struct BoosteroidGame: Identifiable, Hashable, Sendable {
 
 nonisolated enum BoosteroidError: Error, Equatable {
     case invalidResponse
+    case unsupportedVideoPacketSize(Int)
     case status(Int, code: Int?)
     case detailsPending
     case wrongAccount
@@ -78,6 +79,7 @@ nonisolated enum BoosteroidError: Error, Equatable {
         case let KeychainService.KeychainError.loadFailed(status), let KeychainService.KeychainError.saveFailed(status), let KeychainService.KeychainError.deleteFailed(status):
             "\(operation) · OSStatus \(status)"
         case let error as URLError: "\(operation) · URL \(error.errorCode)"
+        case let BoosteroidError.unsupportedVideoPacketSize(size): "\(operation) · MTU \(size)"
         case is DecodingError, BoosteroidError.invalidResponse: "\(operation) · response"
         case BoosteroidError.wrongAccount: "\(operation) · identity"
         case BoosteroidError.detailsPending: "\(operation) · pending"

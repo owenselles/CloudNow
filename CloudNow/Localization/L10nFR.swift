@@ -256,6 +256,8 @@ enum L10nFR {
         "server_took_too_long": "Le serveur a mis trop de temps à répondre.",
         "end_session_title": "Terminer la session ?",
         "end_session": "Terminer la session",
+        "boosteroid_alternate_route": "La connexion préférée a échoué. À la fin du compte à rebours, CloudNow essaiera un autre itinéraire pour cette session.",
+        "boosteroid_connect_now": "Se connecter maintenant",
         "boosteroid_still_playing": "Jouez-vous toujours ?",
         "keep_playing": "Continuer à jouer",
         "end_session_message": "Cela mettra fin à votre session de streaming. Pour revenir plus tard, utilisez Quitter le jeu.",

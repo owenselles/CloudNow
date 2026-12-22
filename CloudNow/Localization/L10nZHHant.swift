@@ -286,6 +286,8 @@ enum L10nZHHant {
         "server_took_too_long": "伺服器回應時間過長。",
         "end_session_title": "結束工作階段？",
         "end_session": "結束工作階段",
+        "boosteroid_alternate_route": "首選連線失敗。倒數結束後，CloudNow 將嘗試透過其他路徑連線至此工作階段。",
+        "boosteroid_connect_now": "立即連線",
         "boosteroid_still_playing": "您還在玩嗎？",
         "keep_playing": "繼續遊玩",
         "end_session_message": "這將結束您的串流工作階段。若要稍後返回，請使用「離開遊戲」。",

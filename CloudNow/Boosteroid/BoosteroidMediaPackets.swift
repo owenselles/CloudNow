@@ -122,6 +122,7 @@ nonisolated struct BoosteroidAudioPackets {
 }
 
 nonisolated struct BoosteroidVideoPackets {
+    static let datagramSize = 1420
     static let lifetime = Duration.milliseconds(100)
     static let requestLimit = 32
 
@@ -186,7 +187,7 @@ nonisolated struct BoosteroidVideoPackets {
     }
 
     mutating func receive(_ packet: Data, key: BoosteroidMediaKey, now: ContinuousClock.Instant = .now) throws -> [Data] {
-        guard packet.count == 1420 else { return [] }
+        guard packet.count == Self.datagramSize, !packet.starts(with: "BSTRPMTU".utf8) else { return [] }
         let bytes = [UInt8](packet)
         func word(_ offset: Int) -> Int {
             Int(bytes[offset]) | Int(bytes[offset + 1]) << 8
