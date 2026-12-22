@@ -5,6 +5,21 @@ import os.log
 
 private nonisolated let inputLog = Logger(subsystem: "com.owenselles.CloudNow2", category: "Input")
 
+nonisolated struct ControllerTouchpad {
+    let surface: GCControllerDirectionPad
+    let button: GCControllerButtonInput
+}
+
+nonisolated func controllerTouchpad(for controller: GCController) -> ControllerTouchpad? {
+    if let dualSense = controller.extendedGamepad as? GCDualSenseGamepad {
+        return ControllerTouchpad(surface: dualSense.touchpadPrimary, button: dualSense.touchpadButton)
+    }
+    if let dualShock = controller.extendedGamepad as? GCDualShockGamepad {
+        return ControllerTouchpad(surface: dualShock.touchpadPrimary, button: dualShock.touchpadButton)
+    }
+    return nil
+}
+
 // MARK: - GFN Input Protocol Constants
 
 private nonisolated enum GFNInput {
@@ -686,11 +701,6 @@ final nonisolated class InputSender: @unchecked Sendable {
         let rightStickX: Int16
         let rightStickY: Int16
         let bitmap: UInt16
-    }
-
-    private struct ControllerTouchpad {
-        let surface: GCControllerDirectionPad
-        let button: GCControllerButtonInput
     }
 
     /// Called when the user long-presses the overlay trigger button to toggle the GFN overlay.
@@ -1800,16 +1810,6 @@ final nonisolated class InputSender: @unchecked Sendable {
         completion: @escaping @Sendable (KeyboardReplayCompletionResult) -> Void
     ) {
         DispatchQueue.main.async { completion(result) }
-    }
-
-    private func controllerTouchpad(for controller: GCController) -> ControllerTouchpad? {
-        if let dualSense = controller.extendedGamepad as? GCDualSenseGamepad {
-            return ControllerTouchpad(surface: dualSense.touchpadPrimary, button: dualSense.touchpadButton)
-        }
-        if let dualShock = controller.extendedGamepad as? GCDualShockGamepad {
-            return ControllerTouchpad(surface: dualShock.touchpadPrimary, button: dualShock.touchpadButton)
-        }
-        return nil
     }
 
     // MARK: Private — Controller Notifications

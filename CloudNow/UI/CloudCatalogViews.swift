@@ -37,13 +37,16 @@ struct CloudCatalogCardLabel: View {
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
-            SharedArtworkImage(
-                urlString: artworkURL,
-                maxPixelSize: ArtworkImagePipeline.boxArtPixelSize,
-                networkCachePolicy: networkCachePolicy
-            )
-            .aspectRatio(2 / 3, contentMode: .fit)
-            .clipShape(RoundedRectangle(cornerRadius: 12))
+            Color.clear
+                .aspectRatio(2 / 3, contentMode: .fit)
+                .overlay {
+                    SharedArtworkImage(
+                        urlString: artworkURL,
+                        maxPixelSize: ArtworkImagePipeline.boxArtPixelSize,
+                        networkCachePolicy: networkCachePolicy
+                    )
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 12))
 
             LinearGradient(
                 colors: [.black.opacity(0.7), .clear],
