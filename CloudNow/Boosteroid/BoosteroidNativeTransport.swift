@@ -1,6 +1,7 @@
 import Foundation
 import GameController
 import Network
+import os
 import Synchronization
 import UIKit
 import VideoToolbox
@@ -56,7 +57,52 @@ nonisolated protocol BoosteroidMediaFlow: Sendable {
     func run(socket: any BoosteroidControlSocket, receive: @escaping @Sendable (Data) async throws -> Void) async throws
 }
 
-final nonisolated class BoosteroidDatagramFlow: BoosteroidMediaFlow {
+extension BoosteroidMediaFlow {
+    /// Keep a receive posted while VideoToolbox submits a picture. Preserve the
+    /// arrival clock, skip stale backlog and cancel the producer with the consumer.
+    nonisolated func runVideo(socket: any BoosteroidControlSocket, buffered: Bool,
+                              receive: @escaping @Sendable (Data, ContinuousClock.Instant) async throws -> Void) async throws
+    {
+        guard buffered else {
+            try await run(socket: socket) { try await receive($0, .now) }
+            return
+        }
+        let (packets, source) = AsyncThrowingStream<(Data, ContinuousClock.Instant), Error>.makeStream(bufferingPolicy: .bufferingNewest(360))
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                do {
+                    try await self.run(socket: socket) { data in
+                        guard data.count == 1420 else { return }
+                        source.yield((data, .now))
+                    }
+                    source.finish()
+                } catch {
+                    source.finish(throwing: error)
+                }
+            }
+            defer { group.cancelAll() }
+            for try await (data, arrival) in packets {
+                try Task.checkCancellation()
+                if ContinuousClock.now - arrival < BoosteroidVideoPackets.lifetime {
+                    try await receive(data, arrival)
+                }
+            }
+        }
+    }
+}
+
+nonisolated protocol BoosteroidPointerChannel: Sendable {
+    func sendPointer(_ packet: Data)
+}
+
+final nonisolated class BoosteroidDatagramFlow: BoosteroidMediaFlow, BoosteroidPointerChannel {
+    private let associated = Mutex(false)
+
+    func sendPointer(_ packet: Data) {
+        guard associated.withLock({ $0 }) else { return }
+        connection.send(content: packet, completion: .idempotent)
+    }
+
     private let connection: NWConnection
     private let sleep: @Sendable (Duration) async throws -> Void
 
@@ -76,7 +122,7 @@ final nonisolated class BoosteroidDatagramFlow: BoosteroidMediaFlow {
                 try await sleep(index < 9 ? .milliseconds(100) : .seconds(10))
             }
         }
-        defer { keepalive.cancel(); connection.cancel() }
+        defer { self.associated.withLock { $0 = false }; keepalive.cancel(); connection.cancel() }
         var associated = false
         try await withTaskCancellationHandler {
             while !Task.isCancelled {
@@ -91,6 +137,7 @@ final nonisolated class BoosteroidDatagramFlow: BoosteroidMediaFlow {
                           action != "terminating", let text = String(data: data, encoding: .utf8)
                 {
                     try await socket.send(text)
+                    self.associated.withLock { $0 = true }
                     associated = true
                 }
             }
@@ -167,12 +214,16 @@ final class BoosteroidNativeTransport {
     private var tasks: [Task<Void, Never>] = []
     private var draining: Task<Void, Never>?
     private var audio: BoosteroidAudioPlayer?
-    private struct ControlBatch {
-        let messages: [String]
-        let confirmsText: Bool
-    }
-
-    private var controls: AsyncStream<ControlBatch>.Continuation?
+    private var controls: BoosteroidControlQueue?
+    private var pointerChannel: (any BoosteroidPointerChannel)?
+    private var decoder: BoosteroidVideoDecoder?
+    private var rtt = BoosteroidStreamRTT()
+    private let log = Logger(subsystem: "com.owenselles.CloudNow2", category: "BoosteroidVideo")
+    private(set) var reception: BoosteroidReception.Report?
+    private var queueAge = Duration.zero
+    private var noPictureSince: ContinuousClock.Instant?
+    private let duplicatePointer: Bool
+    private let reportsEnabled: Bool
     // Reserve room for every pad's releases and disconnect, even when controls is full.
     private var shutdownMessages: [String] = []
     private var textCompletion: (@MainActor @Sendable (ControllerTextEntrySubmissionResult) -> Void)?
@@ -201,6 +252,8 @@ final class BoosteroidNativeTransport {
          keyboard: @escaping () -> Void = {}, keyboardSymbolChanged: @escaping (String?) -> Void = { _ in },
          startupProgress: @escaping (Int) -> Void = { _ in }, activityRequested: @escaping (Int) -> Void = { _ in }, controllers: @escaping () -> [GCController] = GCController.controllers,
          makeRumble: @escaping (GCController) -> BoosteroidRumble? = { BoosteroidRumble.forController($0) },
+         duplicatePointer: Bool = UserDefaults.standard.bool(forKey: "boosteroid.experimental.udpPointer"),
+         reportsEnabled: Bool = !UserDefaults.standard.bool(forKey: "boosteroid.disableReceptionReports"),
          makeFlow: @escaping @Sendable (String, UInt16) throws -> any BoosteroidMediaFlow = { try BoosteroidDatagramFlow(host: $0, port: $1) })
     {
         self.activityRequested = activityRequested
@@ -209,6 +262,8 @@ final class BoosteroidNativeTransport {
         self.keyboardSymbolChanged = keyboardSymbolChanged
         self.controllers = controllers
         self.makeRumble = makeRumble
+        self.duplicatePointer = duplicatePointer
+        self.reportsEnabled = reportsEnabled
         self.makeFlow = makeFlow
         self.socket = socket
         self.mode = mode
@@ -221,17 +276,25 @@ final class BoosteroidNativeTransport {
     func run() async throws {
         try await socket.open()
         guard !closed else { throw CancellationError() }
-        let (stream, continuation) = AsyncStream<ControlBatch>.makeStream(bufferingPolicy: .bufferingOldest(512))
-        controls = continuation
+        let outbox = BoosteroidControlQueue()
+        controls = outbox
         writer = Task {
             do {
-                for await batch in stream {
-                    for message in batch.messages {
-                        try Task.checkCancellation()
-                        try await socket.send(message)
-                    }
-                    if batch.confirmsText {
-                        finishText(.accepted)
+                for await _ in outbox.events {
+                    while let batch = outbox.next() {
+                        if let timestamp = batch.timestamp {
+                            rtt.sent(timestamp, at: .now)
+                        }
+                        if let pointerChannel, let copy = batch.pointerCopy {
+                            pointerChannel.sendPointer(copy)
+                        }
+                        for message in batch.messages {
+                            try Task.checkCancellation()
+                            try await socket.send(message)
+                        }
+                        if batch.confirmsText {
+                            finishText(.accepted)
+                        }
                     }
                 }
                 for message in shutdownMessages {
@@ -256,11 +319,12 @@ final class BoosteroidNativeTransport {
     }
 
     private func queue(_ message: [String: Any]) {
-        guard let controls, let data = try? JSONSerialization.data(withJSONObject: message),
-              let text = String(data: data, encoding: .utf8) else { return }
+        guard let controls else { return }
         if closed {
-            shutdownMessages.append(text)
-        } else if case .dropped = controls.yield(ControlBatch(messages: [text], confirmsText: false)) {
+            if let text = BoosteroidControlQueue.encode(message) {
+                shutdownMessages.append(text)
+            }
+        } else if !controls.enqueue(message) {
             failure()
         }
     }
@@ -306,7 +370,7 @@ final class BoosteroidNativeTransport {
                 return message
             }
             textCompletion = completion
-            if case .enqueued = controls.yield(ControlBatch(messages: messages, confirmsText: true)) {
+            if controls.enqueue(.init(messages: messages, confirmsText: true)) {
                 keyboardConnected = true
             } else {
                 finishText(.sendFailed)
@@ -352,6 +416,7 @@ final class BoosteroidNativeTransport {
             guard let value, let name = (value["codec"] as? String)?.lowercased(),
                   let codec = BoosteroidVideoCodec(rawValue: name), let version = value["proto"] as? Int,
                   value["hdr"] as? Bool != true, codec == .avc || mode.codec == .hevc else { throw BoosteroidError.invalidResponse }
+            controls?.pointerInterval = value["mouse_drv"] as? Bool == true ? .milliseconds(5) : .milliseconds(1)
             guard codec != self.codec || version != self.version else { return }
             self.codec = codec
             self.version = version
@@ -363,6 +428,11 @@ final class BoosteroidNativeTransport {
                 gamepad.start()
             }
             try configureMedia()
+        case ("stream", "bitrate"):
+            if let timestamp = object["time"] as? Int64, let decoder {
+                rtt.echoed(timestamp, at: .now)
+                Task { [rtt] in await decoder.updateRTT(rtt) }
+            }
         case ("stream", "key"):
             guard let hex = object["value"] as? String else { throw BoosteroidError.invalidResponse }
             let next = try BoosteroidMediaKey(hex: hex)
@@ -431,11 +501,24 @@ final class BoosteroidNativeTransport {
                 }
             }
         })
+        decoder = video
+        if duplicatePointer {
+            pointerChannel = videoFlow as? any BoosteroidPointerChannel
+        }
+        tasks.append(Task.detached(priority: .userInitiated) { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(10)) } catch { return }
+                if let feedback = await video.feedback() {
+                    await self?.sendFeedback(feedback, epoch: epoch)
+                }
+            }
+        })
         let version = version
+        let buffered = UserDefaults.standard.bool(forKey: "boosteroid.experimental.videoReadAhead")
         tasks.append(Task { [weak self, socket] in
             do {
-                try await videoFlow.run(socket: socket) { [weak self] data in
-                    if await video.receive(data, key: key) {
+                try await videoFlow.runVideo(socket: socket, buffered: buffered) { [weak self] data, arrival in
+                    if await video.receive(data, key: key, arrival: arrival) {
                         await self?.requestKeyframe(epoch: epoch)
                     }
                 }
@@ -460,6 +543,39 @@ final class BoosteroidNativeTransport {
         })
     }
 
+    private func sendFeedback(_ feedback: BoosteroidVideoDecoder.Feedback, epoch: UUID) {
+        guard generation == epoch, !closed, let controls else { return }
+        if feedback.needsKeyframe {
+            requestKeyframe(epoch: epoch)
+        }
+        if let repair = feedback.repair {
+            controls.feedback(["type": "stream", "action": "lostpackets", "value": repair.sequences], until: repair.deadline)
+        }
+        guard let report = feedback.report else { return }
+        reception = report
+        queueAge = controls.takePeakAge()
+        if reportsEnabled {
+            let time = Int64(Date().timeIntervalSince1970 * 1000)
+            controls.feedback(report.message(time: time), until: .now + .milliseconds(250), timestamp: time)
+        }
+        guard receivedFrame, report.decoded == 0 else { noPictureSince = nil; return }
+        requestKeyframe(epoch: epoch)
+        if let noPictureSince {
+            if ContinuousClock.now - noPictureSince >= .seconds(9) {
+                failure()
+            }
+        } else {
+            noPictureSince = .now
+        }
+    }
+
+    func logVideoDiagnostics(displayedFPS: Int?) {
+        guard let report = reception else { return }
+        let timing = "gap=\(report.peakGap) blocked=\(report.peakBlocked) processing=\(report.peakProcessing) queue=\(queueAge) rtt=\(String(describing: rtt.estimate(at: .now)))"
+        let samples = "bps=\(report.bitrate) packetLoss=\(report.packetLoss) frameLoss=\(report.frameLoss) received=\(report.received) decoded=\(report.decoded) repaired=\(report.repaired) displayedFPS=\(displayedFPS ?? 0) silence=\(report.silence)"
+        log.debug("\(samples, privacy: .public) \(timing, privacy: .public)")
+    }
+
     private func receiveAudio(_ data: Data, epoch: UUID, version: Int, key: BoosteroidMediaKey, arrival: ContinuousClock.Instant) {
         guard generation == epoch else { return }
         audio?.receive(data, version: version, key: key, arrival: arrival)
@@ -468,11 +584,18 @@ final class BoosteroidNativeTransport {
     private func requestKeyframe(epoch: UUID) {
         guard generation == epoch, .now - lastRecovery >= .milliseconds(400) else { return }
         lastRecovery = .now
-        queue(["type": "stream", "action": "lostkeyframe"])
+        controls?.feedback(["type": "stream", "action": "lostkeyframe"], until: lastRecovery + .milliseconds(400))
     }
 
     private func stopMedia() {
         presentationEpoch.invalidate()
+        controls?.clearFeedback()
+        decoder = nil
+        pointerChannel = nil
+        reception = nil
+        noPictureSince = nil
+        rtt = BoosteroidStreamRTT()
+        lastRecovery = .now - .seconds(1)
         generation = UUID()
         if !tasks.isEmpty {
             let stopped = tasks, previous = draining

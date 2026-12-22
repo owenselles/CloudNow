@@ -485,7 +485,12 @@ final class BoosteroidPlayer: Identifiable {
 
     private func mediaFailed(_ error: Error = BoosteroidError.invalidResponse, connectionID: UUID) {
         guard self.connectionID == connectionID, !ending, awaitingFirstFrame || stage == .playing else { return }
-        launchDiagnostic = BoosteroidError.diagnostic(stage == .playing ? "native/stream" : "native/first-frame", error)
+        let operation: String = if stage == .playing, let report = native?.reception, report.decoded == 0 {
+            report.silence >= .seconds(1) ? "native/video-udp" : "native/video-decoder"
+        } else {
+            stage == .playing ? "native/stream" : "native/first-frame"
+        }
+        launchDiagnostic = BoosteroidError.diagnostic(operation, error)
         stage = .cleanupRequired
         releaseMedia()
     }
@@ -516,6 +521,7 @@ final class BoosteroidPlayer: Identifiable {
         decodedAudioRate = native?.decodedAudioRate
         if stats == .standard {
             native?.logAudioDiagnostics()
+            native?.logVideoDiagnostics(displayedFPS: presentedFPS)
         }
         guard sample.avMetricSamples > lastMetricsSample else { return }
         let now = ProcessInfo.processInfo.systemUptime

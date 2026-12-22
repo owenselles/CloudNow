@@ -34,10 +34,34 @@ actor BoosteroidVideoDecoder {
         self.present = present
     }
 
+    struct Feedback: Sendable {
+        let repair: (sequences: [UInt16], deadline: ContinuousClock.Instant)?
+        let needsKeyframe: Bool
+        let report: BoosteroidReception.Report?
+    }
+
+    private var rtt = BoosteroidStreamRTT()
+
+    func updateRTT(_ estimate: BoosteroidStreamRTT) {
+        rtt = estimate
+    }
+
+    func feedback(at now: ContinuousClock.Instant = .now) -> Feedback? {
+        let repair = receiver.repair(at: now, rtt: rtt.estimate(at: now))
+        let needsKeyframe = receiver.takeKeyframeRequest()
+        if needsKeyframe {
+            waitingForKeyframe = true
+        }
+        let report = receiver.reception.sample(at: now)
+        guard repair != nil || needsKeyframe || report != nil else { return nil }
+        return Feedback(repair: repair, needsKeyframe: needsKeyframe, report: report)
+    }
+
     /// True requests an intra frame on the control channel.
-    func receive(_ packet: Data, key: BoosteroidMediaKey) -> Bool {
+    func receive(_ packet: Data, key: BoosteroidMediaKey, arrival: ContinuousClock.Instant = .now) -> Bool {
+        defer { receiver.reception.peakProcessing = max(receiver.reception.peakProcessing, .now - arrival) }
         do {
-            let units = try receiver.receive(packet, key: key)
+            let units = try receiver.receive(packet, key: key, now: arrival)
             let missingFrame = receiver.takeKeyframeRequest()
             if missingFrame {
                 waitingForKeyframe = true
@@ -93,16 +117,20 @@ actor BoosteroidVideoDecoder {
             throw BoosteroidError.invalidResponse
         }
         // With synchronous decode flags, the output callback completes before DecodeFrame returns.
-        let outputStatus = Mutex<OSStatus>(noErr)
+        let outputStatus = Mutex((status: noErr, decoded: false))
         let status = submitFrame(session, sample) { [present] status, _, buffer, _, _ in
-            outputStatus.withLock { $0 = status }
+            outputStatus.withLock { $0 = (status, status == noErr && buffer != nil) }
             if status == noErr, let buffer {
                 present(buffer)
             }
         }
-        guard status == noErr, outputStatus.withLock({ $0 }) == noErr else {
+        let result = outputStatus.withLock { $0 }
+        guard status == noErr, result.status == noErr else {
             waitingForKeyframe = true
             throw BoosteroidError.invalidResponse
+        }
+        if result.decoded {
+            receiver.reception.decoded += 1
         }
         waitingForKeyframe = false
     }
