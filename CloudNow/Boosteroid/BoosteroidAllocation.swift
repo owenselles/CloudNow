@@ -6,7 +6,14 @@ nonisolated struct BoosteroidAllocation: Sendable {
     let accountID: String
     let gameID: Int
 
-    var probeGateway: @Sendable (URL) async throws -> Void = BoosteroidSocket.probe
+    var probeGateway: (@Sendable (URL) async throws -> Void)?
+    var measureGateway: @Sendable (URL) async throws -> Duration = BoosteroidSocket.probe
+
+    private enum ProbeResult: Sendable {
+        case reached(URL, Duration)
+        case failed
+        case deadline
+    }
 
     static func usableIdentifier(_ value: String) -> Bool {
         !value.isEmpty && value != "0" && value != "00000000-0000-0000-0000-000000000000" && !value.contains(where: { $0.isWhitespace || $0.isNewline })
@@ -153,22 +160,45 @@ nonisolated struct BoosteroidAllocation: Sendable {
                 for offset in stride(from: 0, to: routes.count, by: 8) {
                     try Task.checkCancellation()
                     guard ContinuousClock.now < deadline else { throw URLError(.timedOut) }
-                    let best = await withTaskGroup(of: URL?.self, returning: URL?.self) { group in
+                    // Rank replies by post-open ping, giving slower TLS handshakes a
+                    // bounded chance to beat the first reachable route in this tier.
+                    let best = await withTaskGroup(of: ProbeResult.self, returning: URL?.self) { group in
                         for route in routes.dropFirst(offset).prefix(8) {
                             group.addTask {
                                 do {
-                                    try await probeGateway(route.probe)
-                                    return route.native
-                                } catch { return nil }
+                                    if let probeGateway {
+                                        try await probeGateway(route.probe)
+                                        return .reached(route.native, .zero)
+                                    }
+                                    let delay = try await measureGateway(route.probe)
+                                    return .reached(route.native, delay)
+                                } catch { return .failed }
                             }
                         }
+                        var winner: (URL, Duration)?
+                        var remaining = min(8, routes.count - offset)
                         for await result in group {
-                            if let result {
-                                group.cancelAll()
-                                return result
+                            remaining -= 1
+                            if case .deadline = result {
+                                break
+                            }
+                            if case let .reached(url, delay) = result {
+                                if winner == nil, remaining > 0 {
+                                    group.addTask {
+                                        try? await Task.sleep(for: .milliseconds(150))
+                                        return .deadline
+                                    }
+                                }
+                                if winner.map({ delay < $0.1 }) ?? true {
+                                    winner = (url, delay)
+                                }
+                            }
+                            if remaining == 0 {
+                                break
                             }
                         }
-                        return nil
+                        group.cancelAll()
+                        return winner?.0
                     }
                     try Task.checkCancellation()
                     if let best {
@@ -298,22 +328,24 @@ final nonisolated class BoosteroidSocket: BoosteroidControlSocket {
         task.maximumMessageSize = 64 * 1024
     }
 
-    static func probe(_ url: URL) async throws {
+    static func probe(_ url: URL) async throws -> Duration {
         try await probe(socket: BoosteroidSocket(url: url))
     }
 
-    static func probe(socket: any BoosteroidControlSocket) async throws {
+    @discardableResult static func probe(socket: any BoosteroidControlSocket) async throws -> Duration {
         let timeout = Task {
             try await Task.sleep(for: .seconds(3))
             socket.close()
         }
         defer { timeout.cancel(); socket.close() }
-        try await withTaskCancellationHandler {
+        return try await withTaskCancellationHandler {
             try Task.checkCancellation()
             try await socket.open()
+            let start = ContinuousClock.now
             let timestamp = Int64(Date().timeIntervalSince1970 * 1000)
             try await socket.send(#"{"type":"settings","action":"ping","value":\#(timestamp)}"#)
             _ = try await socket.receive()
+            return ContinuousClock.now - start
         } onCancel: { socket.close() }
     }
 

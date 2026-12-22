@@ -31,6 +31,20 @@ For short audio gaps, CloudNow uses the RTP sample clock when available. Grouped
 
 For device testing, enable **Standard** statistics and filter the device debug log for `BoosteroidAudio`. The two frame counts for packet size and concealment use 48 samples per millisecond. The log also shows recovered and rejected packets, queue depth, overflow count, time from scheduling to render completion, output latency and peak handoff time to the main actor. These measurements help diagnose stalls. Confirm audible sync separately with a simultaneous flash and click before and after a route change.
 
+### Video recovery and latency testing
+
+CloudNow uses parity first. If a gap remains, it asks for up to 32 missing packet numbers once per blocked window. At eight groups ahead or 100 ms of waiting it drops the backlog and requests a keyframe. The request budget accounts for the most recent echoed round trip, with a 20 ms estimate until an echo arrives. CloudNow limits keyframe requests to one per 400 ms. Ten consecutive one-second samples without decoded pictures during play lead to recovery. **Rejoin Session** checks the recorded VM before reconnecting.
+
+Once video starts, CloudNow reports received payload bitrate, packet and frame loss, and received and decoded picture counts about once a second. The bitrate limit stays automatic. In **Standard** statistics, filter the device debug log for `BoosteroidVideo` to compare these measurements with displayed FPS, peak receive gaps, processing time, blocked time, control queue age and echoed round trip. A recovered group can have arrived through parity, reordering or retransmission.
+
+For device comparisons, add one launch argument at a time in Xcode. Remove it to restore the default.
+
+- `-boosteroid.disableReceptionReports YES` suppresses bitrate reports and their RTT samples.
+- `-boosteroid.experimental.videoReadAhead YES` lets the video socket keep receiving during decode, retaining at most 360 datagrams and skipping backlog aged 100 ms or more.
+- `-boosteroid.experimental.udpPointer YES` duplicates touchpad motion over associated video UDP with the same command ID. Check for doubled movement before enabling this routinely. Controller axes, clicks and button releases still use the control socket.
+
+Compare the same sequence on Ethernet and Wi-Fi with packet loss and jitter. Check that the gateway returns requested packets, that pointer distance stays unchanged and that button releases still register under load. Measure input to picture with a camera. The gateway’s response to feedback and the effect on physical Apple TV latency still need verification.
+
 ## Local multiplayer
 
 Choose a game that supports local multiplayer on one PC. Pair each controller separately with Apple TV and use the game's own controls to join. CloudNow registers up to four extended controllers on the same stream. A fifth waits until a slot opens. The gateway assigns each controller an ID, and the game determines player order and how many players can join. Four-controller routing has been tested with simulated devices. Live multiplayer on Apple TV still needs verification.
