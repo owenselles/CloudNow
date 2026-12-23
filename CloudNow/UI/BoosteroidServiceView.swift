@@ -195,13 +195,9 @@ struct BoosteroidServiceView: View {
                         onSelect: { selectedGame = $0.game }, onItemVisible: { _, _ in },
                         header: { libraryHeader },
                         cardLabel: { item in
-                            CloudCatalogCardLabel(
-                                title: item.game.name,
-                                artworkURL: item.game.installToPlay ? nil : item.game.posterURL?.absoluteString,
-                                badge: item.game.installToPlay ? .init(title: L10n.text("install_to_play"), systemImage: "arrow.down.circle", foregroundColor: .white, backgroundColor: .black) : nil,
-                                networkCachePolicy: .ephemeral
-                            )
-                            .accessibilityLabel(item.game.name)
+                            BoosteroidPosterCard(game: item.game, revision: model.libraryRevision)
+                                .id(item.game.steamArtworkID)
+                                .accessibilityLabel(item.game.name)
                         },
                         menuContent: { item in
                             Button(L10n.text("info")) { selectedGame = item.game }
@@ -332,5 +328,36 @@ private struct BoosteroidLibraryCard: Identifiable {
     let game: BoosteroidGame
     var id: String {
         "boosteroid.\(game.id)"
+    }
+}
+
+/// SwiftUI cancels a card's lookup when the card leaves the grid, including
+/// when the account changes. Public artwork never becomes launch identity.
+private struct BoosteroidPosterCard: View {
+    let game: BoosteroidGame
+    let revision: UUID
+    @State private var cover: URL?
+
+    var body: some View {
+        if let appID = game.steamArtworkID {
+            label(url: cover, policy: .boosteroidSteam)
+                .task(id: revision) {
+                    let context = BoosteroidSteamArt.Context(locale: L10n.localeCode, region: Locale.current.region?.identifier)
+                    let url = await BoosteroidSteamCovers.shared.cover(for: .init(id: appID, context: context))
+                    guard !Task.isCancelled else { return }
+                    cover = url
+                }
+        } else {
+            label(url: game.installToPlay ? nil : game.posterURL, policy: .ephemeral)
+        }
+    }
+
+    private func label(url: URL?, policy: ArtworkNetworkCachePolicy) -> some View {
+        CloudCatalogCardLabel(
+            title: game.name,
+            artworkURL: url?.absoluteString,
+            badge: game.installToPlay ? .init(title: L10n.text("install_to_play"), systemImage: "arrow.down.circle", foregroundColor: .white, backgroundColor: .black) : nil,
+            networkCachePolicy: policy
+        )
     }
 }

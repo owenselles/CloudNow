@@ -27,11 +27,13 @@ flowchart LR
 | What does Cancel, socket close or End actually do, and when can CloudNow clear the session? | [Session lifecycle and cleanup evidence](session-cleanup.md) |
 | How does a DualShock operate Steam when its desktop launcher opens? | [Steam desktop, controller cursor and touchpad](steam-desktop-input.md) |
 | What must the QR, account, catalog and allocation clients send, receive and retain? | [Account, library and session contracts](account-library-session.md) |
+| Where can Install & Play cards get Steam covers, and how should tvOS cache them? | [Steam cover art research](steam-cover-art.md) |
 | What should players see when sign-in, loading, queuing or playback fails, and which actions are safe? | [Error messages and recovery on Apple TV](error-presentation.md) |
 | Which TV build and native allocation branches were verified? | [2.6.9 package, queue and playback trace](android-tv-2.6.9.md) |
 | How do Mac and Android TV reduce latency and recover packet loss? | [Client comparison, CloudNow packet replay and priorities](streaming-latency.md) |
 | Who selects the game server, and how are gateways ranked? | [Location policy, native gateway algorithms and offline CloudNow tests](server-selection.md) |
 | Which settings can a client negotiate at launch or change during play? | [Mac session negotiation, wire examples and TV compatibility](session-negotiation.md) |
+| Should Apple TV use protocol 3 or 5, and how can we validate the choice? | [Audio framing, video presentation and the tvOS comparison](protocol-validation.md) |
 | Which resolution, codec, HDR and bitrate settings reach the decoder? | [2.6.9 native video negotiation](android-tv-2.6.9-video.md) |
 | Which audio packets feed playout and how are missing frames handled? | [2.6.9 native audio](android-tv-2.6.9-audio.md) |
 | How do physical gamepads reach the assigned service ID? | [2.6.9 capture and messaging](android-tv-2.6.9-input.md) |

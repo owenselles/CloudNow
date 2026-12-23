@@ -13,6 +13,7 @@ final class BoosteroidAccountModel: CloudGamingProviderModeLifecycle {
     private(set) var pendingGameID: Int?
     private(set) var account: BoosteroidAccount?
     private(set) var games: [BoosteroidGame] = []
+    private(set) var libraryRevision = UUID()
     private(set) var loading = false
     private(set) var hasError = false
     private(set) var tokens: BoosteroidTokens?
@@ -167,6 +168,7 @@ final class BoosteroidAccountModel: CloudGamingProviderModeLifecycle {
         }
         try Task.checkCancellation()
         games = result
+        libraryRevision = UUID()
         loading = false
     }
 

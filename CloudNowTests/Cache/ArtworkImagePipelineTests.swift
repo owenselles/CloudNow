@@ -158,6 +158,29 @@ struct ArtworkImagePipelineTests {
         #expect(await pipeline.snapshot(maxPixelSize: 320).cachedImageCount == 2)
     }
 
+    @Test func steamEvictionKeepsProviderArtworkAndCancelsOnlySteamWaiters() async throws {
+        let image = try makeImage(width: 4, height: 4)
+        let loader = GatedArtworkLoader(image: image)
+        let pipeline = ArtworkImagePipeline(imageLoader: { _, _ in image }, ephemeralImageLoader: { _, _ in image },
+                                            steamImageLoader: { try await loader.load(url: $0, maxPixelSize: $1) })
+        let url = try testURLs()[0]
+        _ = try await pipeline.image(for: url, maxPixelSize: 640)
+        _ = try await pipeline.image(for: url, maxPixelSize: 640, networkCachePolicy: .ephemeral)
+        let pending = Task { try await pipeline.image(for: url, maxPixelSize: 640, networkCachePolicy: .boosteroidSteam) }
+        await loader.waitForCallCount(1)
+        await pipeline.clearSteamArtwork()
+        await #expect(throws: CancellationError.self) { try await pending.value }
+        let replacement = Task { try await pipeline.image(for: url, maxPixelSize: 640, networkCachePolicy: .boosteroidSteam) }
+        await loader.waitForCallCount(2)
+        await loader.releaseAll()
+        _ = try await replacement.value
+        _ = try await pipeline.image(for: url, maxPixelSize: 640, networkCachePolicy: .boosteroidSteam)
+        #expect(await loader.callCount() == 2)
+        #expect(await pipeline.snapshot(maxPixelSize: 640).cachedImageCount == 3)
+        await pipeline.clearSteamArtwork()
+        #expect(await pipeline.snapshot(maxPixelSize: 640).cachedImageCount == 2)
+    }
+
     @Test("Cancelling a waiter removes it without cancelling shared work")
     func waiterCancellationCleansUp() async throws {
         let image = try makeImage(width: 2, height: 2)

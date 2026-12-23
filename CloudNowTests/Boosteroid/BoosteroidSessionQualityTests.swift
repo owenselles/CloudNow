@@ -1,4 +1,5 @@
 @testable import CloudNow
+import CoreVideo
 import Foundation
 import Synchronization
 import Testing
@@ -124,6 +125,70 @@ extension BoosteroidIntegrationTests {
         socket.inject(#"{"type":"settings","action":"udpforward","ip":"127.0.0.1","audioport":9101,"videoport":9102}"#)
         try await waitUntil { ports.withLock { $0.count == 4 } }
         #expect(ports.withLock { $0 } == [9002, 9001, 9102, 9101])
+    }
+
+    @Test(arguments: [3, 5])
+    func sameOpusLossUsesRTPConcealmentOrGroupedRecovery(version: Int) throws {
+        let key = try BoosteroidMediaKey(hex: String(repeating: "00", count: 16))
+        let opus = try TestFixture.data("boosteroid-stereo.opuspacket", subdirectory: "Boosteroid")
+        let length = [UInt8(opus.count >> 8), UInt8(truncatingIfNeeded: opus.count)]
+        let current = Data([0] + length) + opus
+        let previous = Data([1] + length) + opus
+        var rtp = BoosteroidAudioPackets()
+        var grouped = BoosteroidAudioPackets()
+        let first = Data([0x80, 97, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1]) + opus
+        let third = Data([0x80, 97, 0, 3, 0, 0, 7, 128, 0, 0, 0, 1]) + opus
+        let firstGroup = Data([1, 0x22, 0, 0, 0, 1]) + current
+        let thirdGroup = Data([1, 0x42, 0, 0, 0, 3]) + current + previous
+        #expect(try rtp.receive(first, version: version, key: key) == [.packet(opus)])
+        #expect(try rtp.receive(third, version: version, key: key) == [.conceal(960), .packet(opus)])
+        let anchor = try grouped.receive(firstGroup, version: version, key: key)
+        let result = try grouped.receive(thirdGroup, version: version, key: key)
+        if version == 3 {
+            #expect(anchor.isEmpty && result.isEmpty)
+        } else {
+            #expect(anchor == [.packet(opus)])
+            #expect(result == [.packet(opus, recovered: true), .packet(opus)])
+        }
+    }
+
+    @MainActor @Test func protocolChangeReopensBothFlowsAndResumes1080pVideoAndAudio() async throws {
+        let source = try TestFixture.data("boosteroid-avc-shards.bin", subdirectory: "Boosteroid")
+        let size = BoosteroidVideoPackets.datagramSize
+        let video = stride(from: 0, to: source.count, by: size).map { source.subdata(in: $0 ..< $0 + size) }
+        let opus = try TestFixture.data("boosteroid-stereo.opuspacket", subdirectory: "Boosteroid")
+        let rtp = Data([0x80, 97, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1]) + opus
+        let grouped = Data([1, 0x22, 0, 0, 0, 1, 0, UInt8(opus.count >> 8), UInt8(truncatingIfNeeded: opus.count)]) + opus
+        let legacy = #"{"type":"stream","action":"setstatus","value":{"codec":"h264","proto":3}}"#
+        let socket = FixtureSocket([#"{"type":"stream","action":"getstatus"}"#,
+                                    #"{"type":"settings","action":"udpforward","ip":"127.0.0.1","audioport":9001,"videoport":9002}"#,
+                                    #"{"type":"stream","action":"key","value":"00000000000000000000000000000000"}"#, legacy])
+        let frames = Mutex<[[Int]]>([])
+        let ports = Mutex<[UInt16]>([])
+        let transport = BoosteroidNativeTransport(socket: socket, mode: .fullHD, present: { buffer in
+            frames.withLock { $0.append([CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer)]) }
+        }, menu: {}, ready: {}, failure: { Issue.record("Media failed") }, controllers: { [] }, makeFlow: { _, port in
+            let firstPair = ports.withLock { list in
+                list.append(port)
+                return list.count <= 2
+            }
+            return QualityFlow(packets: port == 9002 ? video : [firstPair ? rtp : grouped])
+        })
+        let running = Task { try await transport.run() }
+        defer { transport.stop(); running.cancel() }
+        try await waitUntil {
+            frames.withLock { $0.count == 2 } && transport.decodedAudioRate == 48000 && socket.messages.contains { $0["params"] != nil }
+        }
+        let offer = try #require(socket.messages.compactMap { $0["params"] as? [String: Any] }.first)
+        #expect(offer["proto"] as? Int == 5)
+        #expect(transport.decision?.version == 3)
+        socket.inject(legacy)
+        socket.inject(#"{"type":"stream","action":"setstatus","value":{"codec":"h264","proto":5}}"#)
+        try await waitUntil { frames.withLock { $0.count == 4 } && transport.decodedAudioRate == 48000 }
+        #expect(transport.decision?.version == 5)
+        #expect(ports.withLock { $0 } == [9002, 9001, 9002, 9001])
+        #expect(frames.withLock { $0 } == Array(repeating: [1920, 1080], count: 4))
+        await transport.stop().value
     }
 
     @Test(arguments: [false, true])

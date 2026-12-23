@@ -30,6 +30,7 @@ nonisolated struct ArtworkPipelineSnapshot: Equatable, Sendable {
 nonisolated enum ArtworkNetworkCachePolicy: String, Sendable {
     case shared
     case ephemeral
+    case boosteroidSteam
 }
 
 /// One decoded-image pipeline for cards, hero banners, and loading artwork.
@@ -88,11 +89,11 @@ actor ArtworkImagePipeline {
     private var totalCost: [ArtworkKind: Int] = [.boxArt: 0, .heroArt: 0]
     private var accessCounter: UInt64 = 0
     private var inFlight: [String: InFlightRequest] = [:]
-    private var generation: [ArtworkKind: UInt64] = [.boxArt: 0, .heroArt: 0]
     private var memoryEvent = ArtworkMemoryEvent.foreground
     private var waiterCounter: UInt64 = 0
     private let imageLoader: ImageLoader
     private let ephemeralImageLoader: ImageLoader
+    private let steamImageLoader: ImageLoader
     private let foregroundBoxArtBudget: CacheBudget
     private let backgroundBoxArtBudget: CacheBudget
     private let heroArtBudget: CacheBudget
@@ -100,6 +101,7 @@ actor ArtworkImagePipeline {
     init(
         imageLoader: ImageLoader? = nil,
         ephemeralImageLoader: ImageLoader? = nil,
+        steamImageLoader: ImageLoader? = nil,
         foregroundBoxArtBudget: CacheBudget? = nil,
         backgroundBoxArtBudget: CacheBudget? = nil,
         heroArtBudget: CacheBudget? = nil
@@ -107,6 +109,10 @@ actor ArtworkImagePipeline {
         self.imageLoader = imageLoader ?? Self.fetchAndDownsample
         self.ephemeralImageLoader = ephemeralImageLoader
             ?? Self.fetchAndDownsampleEphemerally
+        self.steamImageLoader = steamImageLoader ?? { url, size in
+            let (data, response) = try await BoosteroidSteamCovers.shared.imageData(for: url)
+            return try Self.downsample(data: data, response: response, maxPixelSize: size)
+        }
         self.foregroundBoxArtBudget = foregroundBoxArtBudget ?? Self.defaultForegroundBoxArtBudget
         self.backgroundBoxArtBudget = backgroundBoxArtBudget ?? Self.defaultBackgroundBoxArtBudget
         self.heroArtBudget = heroArtBudget ?? Self.defaultHeroArtBudget
@@ -183,12 +189,16 @@ actor ArtworkImagePipeline {
             return
         }
 
-        let requestGeneration = generation[kind, default: 0]
+        // A cancelled load can finish after a replacement for the very same URL.
+        // Match completions to the first waiter of that particular request.
+        let requestGeneration = id
         let loader = switch networkCachePolicy {
         case .shared:
             imageLoader
         case .ephemeral:
             ephemeralImageLoader
+        case .boosteroidSteam:
+            steamImageLoader
         }
         let task = Task(priority: .userInitiated) { @concurrent in
             let image = try await loader(url, maxPixelSize)
@@ -231,8 +241,7 @@ actor ArtworkImagePipeline {
         else { return }
         inFlight[key] = nil
 
-        guard generation[request.kind, default: 0] == requestGeneration,
-              permitsNewLoads(for: request.kind, maxPixelSize: maxPixelSize)
+        guard permitsNewLoads(for: request.kind, maxPixelSize: maxPixelSize)
         else {
             for value in request.waiters.values {
                 value.resume(throwing: CancellationError())
@@ -264,7 +273,12 @@ actor ArtworkImagePipeline {
         guard var request = inFlight[key],
               let continuation = request.waiters.removeValue(forKey: id)
         else { return }
-        inFlight[key] = request
+        if request.waiters.isEmpty, Self.isSteamKey(key) {
+            request.task.cancel()
+            inFlight[key] = nil
+        } else {
+            inFlight[key] = request
+        }
         continuation.resume(throwing: CancellationError())
     }
 
@@ -304,6 +318,25 @@ actor ArtworkImagePipeline {
             cancelInFlight(for: .heroArt)
             removeCachedImages(for: .boxArt)
             removeCachedImages(for: .heroArt)
+        }
+    }
+
+    private static func isSteamKey(_ key: String) -> Bool {
+        key.hasPrefix(ArtworkNetworkCachePolicy.boosteroidSteam.rawValue + "#")
+    }
+
+    func clearSteamArtwork() {
+        for key in inFlight.keys.filter(Self.isSteamKey) {
+            guard let request = inFlight.removeValue(forKey: key) else { continue }
+            request.task.cancel()
+            for waiter in request.waiters.values {
+                waiter.resume(throwing: CancellationError())
+            }
+        }
+        for key in cache.keys.filter(Self.isSteamKey) {
+            if let entry = cache.removeValue(forKey: key) {
+                totalCost[entry.kind, default: 0] -= entry.cost
+            }
         }
     }
 
@@ -399,7 +432,6 @@ actor ArtworkImagePipeline {
     }
 
     private func cancelInFlight(for kind: ArtworkKind) {
-        generation[kind, default: 0] &+= 1
         var keys: [String] = []
         for (key, request) in inFlight where request.kind == kind {
             request.task.cancel()

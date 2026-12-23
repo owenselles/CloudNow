@@ -158,6 +158,10 @@ actor AppDataManager {
     private func clearSharedArtworkAndURLResponses(
         for scope: AppCacheClearScope
     ) async {
+        if scope == .provider(.boosteroid) || scope == .allProviders {
+            await ArtworkImagePipeline.shared.clearSteamArtwork()
+            await BoosteroidSteamCovers.shared.clear()
+        }
         guard scope.clearsSharedArtworkAndURLResponses else { return }
         await ArtworkImagePipeline.shared.clearCache()
         URLCache.shared.removeAllCachedResponses()
