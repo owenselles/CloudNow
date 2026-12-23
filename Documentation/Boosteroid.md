@@ -10,6 +10,12 @@ On return, CloudNow uses the saved access token to check the account with Booste
 
 Search or refresh the library, select a game, connect an extended controller, and choose **Play**. The service menu and **Settings** both support provider switching. Returning to Boosteroid restores its saved account. **Sign Out** applies to that account.
 
+### Install & Play covers
+
+When a visible **Install & Play** card has a matching Steam store link, CloudNow looks up the portrait cover using the public Steam AppID. The game title and badge remain available if Steam has no cover or the request fails. Play and recovery always use the selected Boosteroid edition.
+
+Steam receives the requested AppIDs, language, country and IP address. CloudNow keeps Boosteroid credentials and store links out of those requests. Steam images use a separate 32 MiB disk cache that tvOS can purge. Clearing the Boosteroid cache or all app caches removes them. See the [privacy disclosure](../privacy.html).
+
 ## What the player requests
 
 | Mode | Availability |

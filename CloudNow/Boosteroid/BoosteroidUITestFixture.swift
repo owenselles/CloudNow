@@ -52,6 +52,29 @@
             }
         }
 
+        nonisolated struct SteamArtwork: HTTPTransport {
+            func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+                guard let url = request.url else { throw URLError(.badURL) }
+                let data: Data
+                switch url.host {
+                case "api.steampowered.com":
+                    let json = #"{"response":{"store_items":[{"id":620,"success":1,"assets":{"asset_url_format":"steam/apps/620/${FILENAME}?t=1","library_capsule_2x":"fixture/portrait.jpg"}}]}}"#
+                    data = Data(json.utf8)
+                case "shared.steamstatic.com":
+                    data = await MainActor.run {
+                        UIGraphicsImageRenderer(size: CGSize(width: 200, height: 300)).jpegData(withCompressionQuality: 0.9) { context in
+                            UIColor.systemTeal.setFill()
+                            context.fill(CGRect(x: 0, y: 0, width: 200, height: 300))
+                            UIColor.systemYellow.setFill()
+                            context.cgContext.fillEllipse(in: CGRect(x: 50, y: 80, width: 100, height: 100))
+                        }
+                    }
+                default: throw URLError(.badURL)
+                }
+                return (data, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+        }
+
         private actor FixtureTransport: HTTPTransport {
             private var pendingChallenge: String?
             private var recoveryChecks = 0
@@ -113,7 +136,7 @@
                     let banner = await cacheWideArtwork()
                     json = """
                     {"data":[{"id":501,"name":"Fixture Racing","publisher":"Fixture Studio","bannerImage":"\(banner.absoluteString)"},
-                             {"id":502,"name":"Fixture Adventure","underEula":true},
+                             {"id":502,"name":"Fixture Adventure","underEula":true,"platform":[6],"stores":{"steam":"https://store.steampowered.com/app/620"}},
                              {"id":503,"name":"Fixture Strategy","controller":false}],
                      "meta":{"current_page":1,"last_page":1}}
                     """

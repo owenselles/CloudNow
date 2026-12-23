@@ -35,6 +35,7 @@ nonisolated struct BoosteroidGame: Identifiable, Hashable, Sendable {
     let heroURL: URL?
     let publisher: String?
     let installToPlay: Bool
+    let steamArtworkID: UInt32?
     let inMaintenance: Bool
     let supportsController: Bool?
 
@@ -53,6 +54,7 @@ nonisolated struct BoosteroidGame: Identifiable, Hashable, Sendable {
         heroURL = banner ?? cover ?? icon
         publisher = (object["publisher"] as? String).flatMap { $0.isEmpty ? nil : String($0.prefix(512)) }
         installToPlay = object["underEula"] as? Bool == true
+        steamArtworkID = installToPlay ? BoosteroidSteamArt.appID(in: object) : nil
         inMaintenance = object["maintenance"] as? Bool == true
         supportsController = object["controller"] as? Bool
     }

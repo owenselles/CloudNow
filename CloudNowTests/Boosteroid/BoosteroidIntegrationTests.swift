@@ -320,12 +320,14 @@ struct BoosteroidIntegrationTests {
         #expect(decoder.decode(Data([0xE4]))?.frameLength == 120)
     }
 
-    @Test(arguments: [BoosteroidVideoCodec.avc, .hevc])
-    func decodesGeneratedPicture(codec: BoosteroidVideoCodec) async throws {
+    @Test(arguments: [BoosteroidVideoCodec.avc, .hevc], [3, 5])
+    func decodesGeneratedPicture(codec: BoosteroidVideoCodec, version: Int) async throws {
+        let decision = try BoosteroidSessionDecision(value: ["codec": codec.rawValue, "proto": version], offered: codec)
+        #expect(decision.version == version)
         let hevc = codec == .hevc
         let input = try TestFixture.data(hevc ? "boosteroid-2160p.hevc" : "boosteroid-1080p.h264", subdirectory: "Boosteroid")
         let size = Mutex<[Int]>([])
-        let decoder = BoosteroidVideoDecoder(codec: codec) { buffer in
+        let decoder = BoosteroidVideoDecoder(codec: decision.codec) { buffer in
             size.withLock { $0 = [CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer)] }
         }
         try await decoder.decode(input)
