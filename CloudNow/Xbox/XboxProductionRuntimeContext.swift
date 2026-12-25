@@ -342,15 +342,24 @@ final nonisolated class XboxProductionRuntimeContext: XboxLocalCredentialLifecyc
 
     @MainActor
     private static var currentDisplayMetadata: XboxCloudDisplayMetadata {
-        let screen = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .first { $0.activationState == .foregroundActive }?
-            .screen
-        return XboxCloudDisplayMetadata.resolved(
-            currentModeSize: screen?.currentMode?.size,
-            nativeBoundsSize: screen?.nativeBounds.size,
-            nativeScale: screen?.nativeScale ?? 1
-        )
+        #if os(tvOS)
+            let screen = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .first { $0.activationState == .foregroundActive }?
+                .screen
+            return XboxCloudDisplayMetadata.resolved(
+                currentModeSize: screen?.currentMode?.size,
+                nativeBoundsSize: screen?.nativeBounds.size,
+                nativeScale: screen?.nativeScale ?? 1
+            )
+        #else
+            let fallbackSize = CGSize(width: 2560, height: 1440)
+            return XboxCloudDisplayMetadata.resolved(
+                currentModeSize: fallbackSize,
+                nativeBoundsSize: fallbackSize,
+                nativeScale: 2
+            )
+        #endif
     }
 
     private func resolvedGraph() -> RuntimeGraph {

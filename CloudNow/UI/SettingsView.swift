@@ -2133,6 +2133,9 @@ private struct TextInputTriggerSequenceCaptureView: View {
             guard isCapturing else { return }
             await monitorControllerButtons()
         }
+        #if os(visionOS)
+        .capturesVisionOSGamepadEvents(isCapturing)
+        #endif
         .blocksGlobalControllerNavigation()
     }
 

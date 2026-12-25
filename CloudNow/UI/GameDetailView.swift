@@ -324,6 +324,20 @@ struct GameDetailView: View {
         .onExitCommand {
             dismissFullScreen()
         }
+        #if os(visionOS)
+        .overlay(alignment: .topLeading) {
+            Button {
+                dismissFullScreen()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.title3.weight(.semibold))
+                    .frame(width: 44, height: 44)
+            }
+            .buttonBorderShape(.circle)
+            .accessibilityLabel(L10n.text("close"))
+            .padding(28)
+        }
+        #endif
         .fullScreenCover(isPresented: $showFullDescription) {
             if let desc = game.longDescription {
                 FullDescriptionView(description: desc)

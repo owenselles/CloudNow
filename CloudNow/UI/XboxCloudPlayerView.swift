@@ -288,6 +288,9 @@ struct XboxCloudPlayerView: View {
         .onChange(of: showsOverlay) { _, showing in
             controller.setInputPaused(showing)
         }
+        #if os(visionOS)
+        .capturesVisionOSGamepadEvents(!showsOverlay && !showExitConfirmation)
+        #endif
         .alert(L10n.text("end_session_title"), isPresented: $showExitConfirmation) {
             Button(L10n.text("end_session"), role: .destructive) { endSession() }
             Button(L10n.text("keep_playing"), role: .cancel) {}
