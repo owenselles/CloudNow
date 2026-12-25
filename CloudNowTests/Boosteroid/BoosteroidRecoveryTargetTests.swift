@@ -70,9 +70,17 @@ extension BoosteroidIntegrationTests {
         #expect(player.stage == .cleanupRequired)
     }
 
-    @MainActor @Test(arguments: [CloudGamingProvider.geForceNow, .xboxCloudGaming])
-    func leavingFailedSignInReleasesOnlyTheLocalRecoveryLease(provider: CloudGamingProvider) async throws {
+    @MainActor @Test(arguments: [CloudGamingProvider.geForceNow, .xboxCloudGaming], [false, true])
+    func leavingFailedSignInReleasesOnlyTheLocalRecoveryLease(provider: CloudGamingProvider, duringEnd: Bool) async throws {
+        let (gate, resume) = AsyncStream<Void>.makeStream()
+        defer { resume.finish() }
+        let checking = Mutex(false)
         let rest = RecordingHTTPTransport { request, _ in
+            if request.url?.lastPathComponent == "last-session" {
+                checking.withLock { $0 = true }
+                for await _ in gate {}
+                return .init(statusCode: 403)
+            }
             if request.url?.lastPathComponent == "sync" {
                 return .init(json: #"{"data":{"access_token":"approved","refresh_token":"renew"}}"#)
             }
@@ -89,9 +97,24 @@ extension BoosteroidIntegrationTests {
         player.begin(surface: surface)
         try await waitUntil { player.canRejoin }
         let model = BoosteroidAccountModel(api: .init(transport: rest), persistence: store)
+        let end = Task {
+            if duringEnd {
+                await player.endFromRecovery()
+            }
+        }
+        if duringEnd {
+            try await waitUntil { checking.withLock { $0 } }
+        }
         model.beginLogin()
         try await waitUntil { model.phase == .failed }
         model.leaveLogin(sessions: coordinator)
+        if duringEnd {
+            #expect(coordinator.isEndingServerSession && coordinator.serverSession != nil)
+            resume.finish()
+            await end.value
+            try await waitUntil { coordinator.serverSession == nil }
+        }
+        #expect(await rest.requests().filter { $0.url?.lastPathComponent == "last-session" }.count == (duringEnd ? 1 : 0))
         #expect(coordinator.switchRequirement(to: provider) == .allowed)
         let lease = try coordinator.reserveServerSession(provider: provider, serverSessionID: "another-game")
         let peer = try coordinator.attachLocalPeer(for: provider)

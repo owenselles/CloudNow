@@ -354,7 +354,8 @@ extension BoosteroidIntegrationTests {
         #expect(player.stage == .ended)
     }
 
-    @MainActor @Test func fullControlBufferStillFlushesGamepadReleases() async throws {
+    @MainActor @Test(arguments: ["resize", "button", "stick"])
+    func fullControlBufferStillFlushesGamepadReleases(overflow: String) async throws {
         let devices = (0 ..< 4).map { _ in GCController.withExtendedGamepad() }
         let ids = [7, 19, 3, 11]
         let (gate, resume) = AsyncStream<Void>.makeStream()
@@ -369,7 +370,7 @@ extension BoosteroidIntegrationTests {
         }
         var failed = false
         let native = BoosteroidNativeTransport(socket: socket, mode: .fullHD, present: { _ in }, menu: {}, ready: {},
-                                               failure: { failed = true }, controllers: { devices })
+                                               failure: { _ in failed = true }, controllers: { devices })
         let running = Task { try? await native.run() }
         defer { resume.finish(); native.stop(); running.cancel() }
         socket.inject(#"{"type":"stream","action":"setstatus","value":{"codec":"h264","proto":5}}"#)
@@ -384,10 +385,22 @@ extension BoosteroidIntegrationTests {
         try await waitUntil { socket.messages.filter { $0["axes"] as? Int == 0 }.count == 4 }
         native.requestSize(.fullHD)
         try await waitUntil { blocked.withLock { $0 } }
-        for _ in 0 ..< 513 {
+        for _ in 0 ..< 512 {
             native.requestSize(.fullHD)
         }
-        #expect(failed)
+        #expect(!failed)
+        if overflow == "resize" {
+            native.requestSize(.fullHD)
+        } else {
+            let pad = try #require(devices[0].extendedGamepad)
+            if overflow == "button" {
+                pad.buttonA.setValue(0)
+            }
+            // Both releases can arrive in a single sample before shutdown runs.
+            pad.leftThumbstick.setValueForXAxis(0, yAxis: 0)
+            pad.valueChangedHandler?(pad, pad.leftThumbstick)
+        }
+        try await waitUntil { failed }
         let stopped = native.stop()
         resume.finish()
         await stopped.value
@@ -411,7 +424,7 @@ extension BoosteroidIntegrationTests {
                 throw error
             }
         }
-        let native = BoosteroidNativeTransport(socket: socket, mode: .fullHD, present: { _ in }, menu: {}, ready: {}, failure: {})
+        let native = BoosteroidNativeTransport(socket: socket, mode: .fullHD, present: { _ in }, menu: {}, ready: {}, failure: { _ in })
         let running = Task { try? await native.run() }
         try await waitUntil { sending.withLock { $0 } }
         let stopped = native.stop()
@@ -428,7 +441,7 @@ extension BoosteroidIntegrationTests {
         pad.buttonY.sfSymbolsName = northButtonSymbol
         var localSymbol: String?
         let socket = FixtureSocket([])
-        let native = BoosteroidNativeTransport(socket: socket, mode: .fullHD, present: { _ in }, menu: {}, ready: {}, failure: {},
+        let native = BoosteroidNativeTransport(socket: socket, mode: .fullHD, present: { _ in }, menu: {}, ready: {}, failure: { _ in },
                                                keyboardSymbolChanged: { localSymbol = $0 }, controllers: { [device] })
         let running = Task { try? await native.run() }
         defer { native.stop(); running.cancel() }
@@ -565,6 +578,54 @@ extension BoosteroidIntegrationTests {
         #expect(await !persistence.hasPendingBoosteroidSession())
         let writes = await rest.requests().filter { $0.httpMethod == "POST" }.compactMap { $0.url?.lastPathComponent }
         #expect(writes == (withdrawn ? ["enqueue", "start", "dequeue"] : ["enqueue", "start", "dequeue", "dequeue"]))
+    }
+
+    @MainActor @Test(arguments: [true, false])
+    func lostWithdrawalDuringCancellationRequiresExplicitQueueRetry(background: Bool) async throws {
+        let (gate, resume) = AsyncStream<Void>.makeStream()
+        defer { resume.finish() }
+        let attempts = MutexCounter()
+        let rest = RecordingHTTPTransport { request, _ in
+            switch request.url?.lastPathComponent {
+            case "active-sessions": return .init(json: #"{"data":{"active_sessions":0}}"#)
+            case "enqueue": return .init(statusCode: 204)
+            case "last-session": return .init(json: #"{"data":null}"#)
+            case "start": return .init(statusCode: 422)
+            case "dequeue":
+                attempts.increment()
+                if attempts.value == 1 {
+                    for await _ in gate {}
+                    throw URLError(.networkConnectionLost)
+                }
+                return .init(statusCode: 204)
+            default: throw BoosteroidError.invalidResponse
+            }
+        }
+        let store = AppPersistenceStore(preferences: CredentialResetTestPreferences(), cacheDirectory: nil)
+        let player = BoosteroidPlayer(allocation: .init(api: .init(transport: rest), tokens: tokens, accountID: "fixture", gameID: 9),
+                                      coordinator: CloudSessionCoordinator(), persistence: store, mode: .fullHD,
+                                      makeSocket: { _ in FixtureSocket([#"{"type":"queues","action":"start","value":{"appId":9,"token":"ticket"}}"#]) })
+        let surface = VideoSurfaceView()
+        defer { surface.prepareForDismantle() }
+        player.begin(surface: surface)
+        try await waitUntil { attempts.value == 1 }
+        let cancel = Task {
+            if background {
+                await player.didEnterBackground()
+            } else {
+                await player.end()
+            }
+        }
+        try await waitUntil { player.stage == .ending }
+        resume.finish()
+        await cancel.value
+        #expect(player.canCancelAccountQueue)
+        #expect(await store.boosteroidSession(accountID: "fixture")?.awaitingStart == false)
+        await player.endFromRecovery()
+        #expect(attempts.value == 1)
+        await player.endAccountQueue()
+        #expect(attempts.value == 2 && player.stage == .ended)
+        #expect(await !store.hasPendingBoosteroidSession())
     }
 
     @MainActor @Test func staleUnidentifiedStartNeedsExplicitAbsenceAndZeroCount() async throws {

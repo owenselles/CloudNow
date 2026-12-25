@@ -203,7 +203,7 @@ final class BoosteroidNativeTransport {
     private var presentationEpoch = BoosteroidPresentationEpoch()
     private let mode: BoosteroidMode
     private let present: @Sendable (CVPixelBuffer) -> Void
-    private let failure: () -> Void
+    private let failure: (Error) -> Void
     private let menu: () -> Void
     private let ready: () -> Void
     private var key: BoosteroidMediaKey?
@@ -251,6 +251,7 @@ final class BoosteroidNativeTransport {
     private let reportsEnabled: Bool
     // Reserve room for every pad's releases and disconnect, even when controls is full.
     private var shutdownMessages: [String] = []
+    private var overflowed = false
     private var textCompletion: (@MainActor @Sendable (ControllerTextEntrySubmissionResult) -> Void)?
     var isSendingText: Bool {
         textCompletion != nil
@@ -273,7 +274,7 @@ final class BoosteroidNativeTransport {
     private var overlayVisible = false
 
     init(socket: any BoosteroidControlSocket, mode: BoosteroidMode, present: @escaping @Sendable (CVPixelBuffer) -> Void,
-         menu: @escaping () -> Void, ready: @escaping () -> Void, failure: @escaping () -> Void,
+         menu: @escaping () -> Void, ready: @escaping () -> Void, failure: @escaping (Error) -> Void,
          keyboard: @escaping () -> Void = {}, keyboardSymbolChanged: @escaping (String?) -> Void = { _ in },
          startupProgress: @escaping (Int) -> Void = { _ in }, activityRequested: @escaping (Int) -> Void = { _ in }, controllers: @escaping () -> [GCController] = GCController.controllers,
          makeRumble: @escaping (GCController) -> BoosteroidRumble? = { BoosteroidRumble.forController($0) },
@@ -333,7 +334,7 @@ final class BoosteroidNativeTransport {
                 controls = nil
                 finishText(.sendFailed)
                 if !closed {
-                    failure()
+                    failure(error)
                 }
             }
         }
@@ -351,8 +352,20 @@ final class BoosteroidNativeTransport {
             if let text = BoosteroidControlQueue.encode(message) {
                 shutdownMessages.append(text)
             }
-        } else if !controls.enqueue(message) {
-            failure()
+        } else if overflowed || !controls.enqueue(message) {
+            // Pad state already reflects the entire sample. Preserve rejected releases
+            // before stop() generates the remaining releases and disconnects.
+            if BoosteroidControlQueue.isRelease(message), let text = BoosteroidControlQueue.encode(message) {
+                shutdownMessages.append(text)
+            }
+            guard !overflowed else { return }
+            overflowed = true
+            // Let the rest of this synchronous sample reach the shutdown buffer.
+            Task {
+                if !closed {
+                    failure(BoosteroidError.invalidResponse)
+                }
+            }
         }
     }
 
@@ -548,7 +561,7 @@ final class BoosteroidNativeTransport {
         let audioFlow = try makeFlow(endpoint.ip, endpoint.audio)
         let audio = try BoosteroidAudioPlayer { [weak self] in
             guard let self, generation == epoch else { return }
-            failure()
+            failure(BoosteroidError.invalidResponse)
         }
         self.audio = audio
         let fence = BoosteroidPresentationEpoch()
@@ -586,7 +599,7 @@ final class BoosteroidNativeTransport {
                 }
             } catch {
                 if !Task.isCancelled, self?.generation == epoch {
-                    self?.failure()
+                    self?.failure(BoosteroidError.invalidResponse)
                 }
             }
             await video.stop()
@@ -599,7 +612,7 @@ final class BoosteroidNativeTransport {
                 }
             } catch {
                 if !Task.isCancelled, self?.generation == epoch {
-                    self?.failure()
+                    self?.failure(BoosteroidError.invalidResponse)
                 }
             }
         })
@@ -624,7 +637,7 @@ final class BoosteroidNativeTransport {
         requestKeyframe(epoch: epoch)
         if let noPictureSince {
             if ContinuousClock.now - noPictureSince >= .seconds(9) {
-                failure()
+                failure(BoosteroidError.invalidResponse)
             }
         } else {
             noPictureSince = .now

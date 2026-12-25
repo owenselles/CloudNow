@@ -38,7 +38,7 @@ extension BoosteroidIntegrationTests {
         let pad = try #require(device.extendedGamepad)
         let socket = FixtureSocket([])
         var keyboardCount = 0
-        let native = BoosteroidNativeTransport(socket: socket, mode: .fullHD, present: { _ in }, menu: {}, ready: {}, failure: {},
+        let native = BoosteroidNativeTransport(socket: socket, mode: .fullHD, present: { _ in }, menu: {}, ready: {}, failure: { _ in },
                                                keyboard: { keyboardCount += 1 }, controllers: { [device] })
         let running = Task { try? await native.run() }
         defer { native.stop(); running.cancel() }
@@ -73,7 +73,7 @@ extension BoosteroidIntegrationTests {
     @MainActor @Test func keyboardWritesBalancedEdgesAndEditingKeysOnOneSocket() async throws {
         let socket = FixtureSocket([#"{"type":"stream","action":"setstatus","value":{"codec":"h264","proto":5}}"#])
         let device = GCController.withExtendedGamepad()
-        let native = BoosteroidNativeTransport(socket: socket, mode: .fullHD, present: { _ in }, menu: {}, ready: {}, failure: {}, controllers: { [device] })
+        let native = BoosteroidNativeTransport(socket: socket, mode: .fullHD, present: { _ in }, menu: {}, ready: {}, failure: { _ in }, controllers: { [device] })
         let running = Task { try? await native.run() }
         defer { native.stop(); running.cancel() }
         try await waitUntil { socket.messages.contains { $0["action"] as? String == "connected" } }
@@ -102,7 +102,7 @@ extension BoosteroidIntegrationTests {
             }
         }
         let device = GCController.withExtendedGamepad()
-        let native = BoosteroidNativeTransport(socket: socket, mode: .fullHD, present: { _ in }, menu: {}, ready: {}, failure: {}, controllers: { [device] })
+        let native = BoosteroidNativeTransport(socket: socket, mode: .fullHD, present: { _ in }, menu: {}, ready: {}, failure: { _ in }, controllers: { [device] })
         let running = Task { try? await native.run() }
         defer { running.cancel() }
         try await waitUntil { socket.messages.contains { $0["action"] as? String == "connected" } }

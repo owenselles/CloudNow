@@ -99,7 +99,7 @@ extension BoosteroidIntegrationTests {
         let socket = FixtureSocket([])
         var failures = 0
         let native = BoosteroidNativeTransport(socket: socket, mode: .fullHD, present: { _ in }, menu: {}, ready: {},
-                                               failure: { failures += 1 }, controllers: { [first, second] },
+                                               failure: { _ in failures += 1 }, controllers: { [first, second] },
                                                makeRumble: { ($0 === first ? a : b).makeEffect() })
         let running = Task { try? await native.run() }
         defer {

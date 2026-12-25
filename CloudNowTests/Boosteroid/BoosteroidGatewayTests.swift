@@ -218,6 +218,7 @@ extension BoosteroidIntegrationTests {
 }
 
 private nonisolated struct DroppingGateway: BoosteroidControlSocket {
+    var failWrite = false
     let socket = FixtureSocket([
         #"{"type":"stream","action":"setstatus","value":{"codec":"h264","proto":5}}"#,
         #"{"type":"stream","action":"key","value":"00000000000000000000000000000000"}"#,
@@ -231,6 +232,9 @@ private nonisolated struct DroppingGateway: BoosteroidControlSocket {
 
     func send(_ text: String) async throws {
         try await socket.send(text)
+        if failWrite, text.contains("bitrate_max") {
+            throw URLError(.networkConnectionLost)
+        }
     }
 
     func receive() async throws -> Data {
@@ -252,8 +256,8 @@ private nonisolated struct GatewayVideo: BoosteroidMediaFlow {
 }
 
 extension BoosteroidIntegrationTests {
-    @MainActor @Test(arguments: [true, false])
-    func midGameConnectionLossRefreshesTheSameLiveLeaseAtMostOnce(stillLive: Bool) async throws {
+    @MainActor @Test(arguments: [true, false], [true, false])
+    func midGameConnectionLossRefreshesTheSameLiveLeaseAtMostOnce(stillLive: Bool, writerFirst: Bool) async throws {
         let lookups = Mutex(0)
         let rest = RecordingHTTPTransport { request, _ in
             switch request.url?.lastPathComponent {
@@ -271,7 +275,7 @@ extension BoosteroidIntegrationTests {
         }
         let source = try TestFixture.data("boosteroid-avc-shards.bin", subdirectory: "Boosteroid")
         let frames = stride(from: 0, to: source.count, by: 1420).map { source.subdata(in: $0 ..< $0 + 1420) }
-        let first = DroppingGateway(), second = DroppingGateway()
+        let first = DroppingGateway(failWrite: writerFirst), second = DroppingGateway()
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -290,8 +294,11 @@ extension BoosteroidIntegrationTests {
         let lease = coordinator.serverSession?.id
         #expect(player.applyQuality(.init(37), size: .fullHD))
         #expect(defaults.integer(forKey: BoosteroidBitrate.preferenceKey) == 37)
-        first.socket.inject("")
+        if !writerFirst {
+            first.socket.inject("")
+        }
         try await waitUntil { player.stage == .rejoining }
+        #expect(first.socket.messages.contains { $0["action"] as? String == "bitrate_max" } || !writerFirst)
         if stillLive {
             try await waitUntil { player.stage == .playing && !second.socket.messages.isEmpty }
             second.socket.inject(#"{"type":"stream","action":"getstatus"}"#)
