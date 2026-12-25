@@ -100,6 +100,16 @@ final class BoosteroidControlQueue {
         return enqueue(Batch(messages: [text]))
     }
 
+    static func isRelease(_ message: [String: Any]) -> Bool {
+        switch message["action"] as? String {
+        case "button": message["value"] as? Int == 0 || message["isPressed"] as? Bool == false
+        case "axes": !replaceableAxis(message)
+        case "pad": message["hat"] as? Int == 0
+        case "disconnected": true
+        default: false
+        }
+    }
+
     private static func replaceableAxis(_ message: [String: Any]) -> Bool {
         guard message["action"] as? String == "axes", let axis = message["axes"] as? Int, let value = message["value"] as? Int else { return false }
         return value != (axis == 2 || axis == 5 ? -32767 : 0)

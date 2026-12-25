@@ -119,6 +119,7 @@ struct BoosteroidServiceView: View {
                         )
                     }
                 }
+                BoosteroidCacheSection()
                 Section(L10n.text("account")) {
                     Text(model.account?.name ?? "")
                     Button(L10n.text("sign_out"), role: .destructive) {
@@ -321,6 +322,56 @@ private nonisolated enum BoosteroidTab: CloudNowTabSelection {
 
     var previous: Self {
         next
+    }
+}
+
+private struct BoosteroidCacheSection: View {
+    @State private var confirming = false
+    @State private var clearing = false
+    @State private var result: CloudNowDataDialog?
+
+    var body: some View {
+        Section(L10n.text("storage_and_data")) {
+            Button {
+                confirming = true
+            } label: {
+                Label(L10n.text("clear_cache"), systemImage: "externaldrive.badge.xmark")
+                if clearing {
+                    ProgressView()
+                }
+            }
+            .accessibilityIdentifier("boosteroid.settings.clear-cache")
+            .disabled(clearing)
+            .alert(L10n.text("clear_cache_confirmation_title"), isPresented: $confirming) {
+                Button(L10n.text("clear_cache"), role: .destructive, action: clearCache)
+                Button(L10n.text("cancel"), role: .cancel) {}
+            } message: {
+                Text(L10n.text("clear_cache_confirmation_message"))
+            }
+            .alert(result?.title ?? "", isPresented: Binding(get: { result != nil }, set: {
+                if !$0 {
+                    result = nil
+                }
+            })) {
+                Button(L10n.text("ok")) {}
+            } message: {
+                Text(result?.message ?? "")
+            }
+        }
+    }
+
+    private func clearCache() {
+        guard !clearing else { return }
+        clearing = true
+        Task {
+            defer { clearing = false }
+            do {
+                try await AppDataManager.shared.clearCaches(for: .boosteroid)
+                result = .result(title: L10n.text("cache_cleared"), message: L10n.text("cache_cleared_message"))
+            } catch {
+                result = .result(title: L10n.text("cache_clear_failed"), message: L10n.format("cache_clear_failed_message", error.localizedDescription))
+            }
+        }
     }
 }
 

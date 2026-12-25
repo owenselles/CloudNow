@@ -73,7 +73,7 @@ extension BoosteroidIntegrationTests {
         let quality = BoosteroidSessionQuality(mode: .fullHD, defaults: defaults)
         let status = #"{"type":"stream","action":"getstatus"}"#
         let socket = FixtureSocket([status, status])
-        let transport = BoosteroidNativeTransport(socket: socket, mode: .fullHD, present: { _ in }, menu: {}, ready: {}, failure: { Issue.record("Control failed") }, controllers: { [] }, quality: quality)
+        let transport = BoosteroidNativeTransport(socket: socket, mode: .fullHD, present: { _ in }, menu: {}, ready: {}, failure: { _ in Issue.record("Control failed") }, controllers: { [] }, quality: quality)
         #expect(!transport.requestQuality(.init(40)))
         let running = Task { try await transport.run() }
         defer { transport.stop(); running.cancel() }
@@ -114,7 +114,7 @@ extension BoosteroidIntegrationTests {
         let socket = FixtureSocket([endpoint, key, status, key, endpoint, status,
                                     #"{"type":"stream","action":"setstatus","value":{"codec":"h264","proto":5,"framerate":59.94}}"#])
         let ports = Mutex<[UInt16]>([])
-        let transport = BoosteroidNativeTransport(socket: socket, mode: .fullHD, present: { _ in }, menu: {}, ready: {}, failure: { Issue.record("Media failed") }, controllers: { [] }, makeFlow: { _, port in
+        let transport = BoosteroidNativeTransport(socket: socket, mode: .fullHD, present: { _ in }, menu: {}, ready: {}, failure: { _ in Issue.record("Media failed") }, controllers: { [] }, makeFlow: { _, port in
             ports.withLock { $0.append(port) }
             return QualityFlow()
         })
@@ -167,7 +167,7 @@ extension BoosteroidIntegrationTests {
         let ports = Mutex<[UInt16]>([])
         let transport = BoosteroidNativeTransport(socket: socket, mode: .fullHD, present: { buffer in
             frames.withLock { $0.append([CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer)]) }
-        }, menu: {}, ready: {}, failure: { Issue.record("Media failed") }, controllers: { [] }, makeFlow: { _, port in
+        }, menu: {}, ready: {}, failure: { _ in Issue.record("Media failed") }, controllers: { [] }, makeFlow: { _, port in
             let firstPair = ports.withLock { list in
                 list.append(port)
                 return list.count <= 2

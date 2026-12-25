@@ -235,7 +235,7 @@ extension BoosteroidIntegrationTests {
         ])
         let first = shard(65535, group: 31, count: 2)
         let transport = BoosteroidNativeTransport(socket: socket, mode: .fullHD, present: { _ in }, menu: {}, ready: {},
-                                                  failure: { Issue.record("Feedback should not fail the stream") }, controllers: { [] },
+                                                  failure: { _ in Issue.record("Feedback should not fail the stream") }, controllers: { [] },
                                                   reportsEnabled: true, makeFlow: { _, port in LatencyFlow(packets: port == 9002 ? [first] : []) })
         let running = Task { try? await transport.run() }
         defer { transport.stop(); running.cancel() }

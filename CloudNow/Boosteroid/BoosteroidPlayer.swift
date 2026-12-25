@@ -363,6 +363,8 @@ final class BoosteroidPlayer: Identifiable {
                     if token != nil {
                         await persistence.saveBoosteroidSession(.init(appID: allocation.gameID, sessionID: nil), accountID: allocation.accountID)
                         if !ending {
+                            // Dequeue is account-wide. Cancel may join this work before we know its outcome.
+                            ownership = .restoredQueue
                             do {
                                 try await withdrawQueue()
                                 ownership = .local
@@ -559,7 +561,7 @@ final class BoosteroidPlayer: Identifiable {
                                                        self.native?.requestSize(requestedSize)
                                                    }
                                                    monitorPlayback(connectionID: connectionID)
-                                               }, failure: { [weak self] in self?.mediaFailed(connectionID: connectionID) }, keyboard: { [weak self] in self?.openKeyboard() },
+                                               }, failure: { [weak self] error in self?.mediaFailed(error, connectionID: connectionID) }, keyboard: { [weak self] in self?.openKeyboard() },
                                                keyboardSymbolChanged: { [weak self] symbol in
                                                    guard let self, self.connectionID == connectionID else { return }
                                                    keyboardButtonSymbol = symbol
@@ -607,7 +609,7 @@ final class BoosteroidPlayer: Identifiable {
         }
     }
 
-    private func mediaFailed(_ error: Error = BoosteroidError.invalidResponse, connectionID: UUID) {
+    private func mediaFailed(_ error: Error, connectionID: UUID) {
         guard self.connectionID == connectionID, !ending, awaitingFirstFrame || stage == .playing else { return }
         if awaitingFirstFrame, startupProgress == nil, (error as? URLError)?.code != .timedOut,
            !remainingGateways.isEmpty || secondaryTier != nil, let surface
@@ -742,6 +744,25 @@ final class BoosteroidPlayer: Identifiable {
     }
 
     func releaseIdleRecovery() {
+        guard stage == .cleanupRequired || stage == .ending, let lease, lease.id == coordinator.serverSession?.id else { return }
+        // Join only an existing End. Leaving sign-in must never initiate a provider mutation.
+        if coordinator.isEndingServerSession, let pending = coordinator.endServerSessionInBackground(lease) {
+            Task {
+                guard await !pending.value else { return }
+                try? await setup?.wait()
+                releaseLocalRecoveryLease()
+            }
+        } else if ending, let setup {
+            Task {
+                try? await setup.wait()
+                releaseLocalRecoveryLease()
+            }
+        } else {
+            releaseLocalRecoveryLease()
+        }
+    }
+
+    private func releaseLocalRecoveryLease() {
         guard stage == .cleanupRequired, !ending, setup == nil, peer == nil,
               !coordinator.isEndingServerSession, let lease, lease.id == coordinator.serverSession?.id else { return }
         coordinator.endServerSession(lease)
