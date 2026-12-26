@@ -154,17 +154,12 @@ struct InstallToPlayAccountView: View {
         VStack(spacing: 32) {
             Text(L10n.text("manage_cloud_storage"))
                 .font(.title.weight(.semibold))
-            QRCodeView(payload: accountURL)
-                .frame(width: 280, height: 280)
-                .clipShape(.rect(cornerRadius: 16))
-                .accessibilityLabel(L10n.text("scan_qr_or_go_to"))
-                .accessibilityValue(accountURL)
+            qrCodeContent
             Text(L10n.text("cloud_storage_phone_description"))
                 .font(.title3)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-            Text(accountURL)
-                .font(.system(size: 32, weight: .semibold, design: .monospaced))
+            accountURLContent
             Button(L10n.text("close")) {
                 dismiss()
             }
@@ -178,5 +173,61 @@ struct InstallToPlayAccountView: View {
             dismiss()
         }
         .blocksGlobalControllerNavigation()
+    }
+
+    @ViewBuilder
+    private var qrCodeContent: some View {
+        let qr = QRCodeView(payload: accountURL)
+            .frame(width: 280, height: 280)
+            .clipShape(.rect(cornerRadius: 16))
+
+        #if os(visionOS)
+            if let destinationURL = URL(string: accountURL) {
+                Link(destination: destinationURL) {
+                    qr
+                        .contentShape(.hoverEffect, RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .hoverEffect(.lift)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.text("scan_qr_or_go_to"))
+                .accessibilityValue(accountURL)
+            } else {
+                qr
+                    .accessibilityLabel(L10n.text("scan_qr_or_go_to"))
+                    .accessibilityValue(accountURL)
+            }
+        #else
+            qr
+                .accessibilityLabel(L10n.text("scan_qr_or_go_to"))
+                .accessibilityValue(accountURL)
+        #endif
+    }
+
+    @ViewBuilder
+    private var accountURLContent: some View {
+        #if os(visionOS)
+            if let destinationURL = URL(string: accountURL) {
+                Link(destination: destinationURL) {
+                    HStack(spacing: 12) {
+                        Text(accountURL)
+                            .font(.system(size: 32, weight: .semibold, design: .monospaced))
+                            .underline()
+                        Image(systemName: "arrow.up.right.square")
+                            .font(.title2.weight(.semibold))
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 6)
+                    .contentShape(.hoverEffect, RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .hoverEffect(.highlight)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Text(accountURL)
+                    .font(.system(size: 32, weight: .semibold, design: .monospaced))
+            }
+        #else
+            Text(accountURL)
+                .font(.system(size: 32, weight: .semibold, design: .monospaced))
+        #endif
     }
 }
