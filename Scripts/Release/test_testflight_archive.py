@@ -40,6 +40,8 @@ class TestFlightArchiveTests(unittest.TestCase):
             "CFBundleVersion": BUILD_NUMBER,
             "CFBundlePackageType": "APPL",
             "CFBundleExecutable": "CloudNow",
+            "DTSDKName": "appletvos27.2",
+            "MinimumOSVersion": "26.2",
         }
         (self.app / "Info.plist").write_bytes(plistlib.dumps(info | overrides))
 
@@ -113,6 +115,21 @@ class TestFlightArchiveTests(unittest.TestCase):
 
     def test_rejects_mismatched_digest(self):
         self.assert_rejected(sha256="0" * 64)
+
+    def test_requires_tvos_27_or_later_device_sdk_and_keeps_tvos_26_2_support(self):
+        for overrides in (
+            {"DTSDKName": "appletvos26.5"},
+            {"DTSDKName": "appletvsimulator27.2"},
+            {"DTSDKName": "appletvos"},
+            {"MinimumOSVersion": "27.2"},
+        ):
+            with self.subTest(overrides=overrides):
+                self.write_app_info(**overrides)
+                self.assert_rejected()
+
+    def test_accepts_newer_tvos_sdk_without_changing_the_deployment_target(self):
+        self.write_app_info(DTSDKName="appletvos27.3")
+        self.extract()
 
     def test_does_not_replace_an_existing_archive(self):
         self.extract()

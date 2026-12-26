@@ -72,10 +72,25 @@ def artifact_record():
 
 
 class WorkerIdentityTests(unittest.TestCase):
-    def test_only_beta_uses_intel_for_lint_archive_and_signing(self):
+    def test_testflight_archives_and_signing_use_xcode_27_2(self):
+        workflows = Path(__file__).resolve().parents[2] / ".github" / "workflows"
+        worker = (workflows / "beta-worker.yml").read_text(encoding="utf-8")
+        release = (workflows / "testflight.yml").read_text(encoding="utf-8")
+        beta = worker.split("\n  build:\n")[1].split("\n  handoff:\n")[0]
+        stable, signing = release.split("\n  build:\n")[1].split("\n  release:\n")
+        toolchain = "DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer\n"
+        self.assertIn("      " + toolchain, beta.split("\n    steps:\n")[0])
+        self.assertIn("\nenv:\n  " + toolchain, release.split("\njobs:\n")[0])
+        self.assertEqual(release.count("DEVELOPER_DIR"), 1)
+        for name, job in (("Beta", beta), ("Stable", stable), ("signing", signing)):
+            with self.subTest(job=name):
+                self.assertIn("    runs-on: xcode-27\n", job)
+        for job in (beta, stable):
+            self.assertIn("python3 Scripts/Release/testflight_archive.py validate-app", job)
+
+    def test_beta_validation_keeps_intel_lint_and_apple_silicon_simulator(self):
         workflows = Path(__file__).resolve().parents[2] / ".github" / "workflows"
         build = (workflows / "beta-worker.yml").read_text(encoding="utf-8")
-        signing = (workflows / "testflight.yml").read_text(encoding="utf-8")
         lint = (workflows / "lint.yml").read_text(encoding="utf-8")
         tests = (workflows / "tests.yml").read_text(encoding="utf-8")
         coordinator = (workflows / "pr-beta-release.yml").read_text(encoding="utf-8")
@@ -83,9 +98,6 @@ class WorkerIdentityTests(unittest.TestCase):
         self.assertIn("use_intel: true", build.split("\n  lint:\n")[1].split("\n  scan:\n")[0])
         self.assertIn("inputs.use_intel && 'macos-26-intel' || 'macos-latest'", lint)
         self.assertIn("DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer", lint)
-        self.assertIn("runs-on: macos-26-intel", build.split("\n  build:\n")[1])
-        self.assertIn("needs.authorize.outputs.mode == 'beta' && 'macos-26-intel' || 'macos-26'", signing)
-        self.assertIn("runs-on: macos-26\n", signing.split("\n  build:\n")[1].split("\n  release:\n")[0])
         self.assertIn("runs-on: macos-26\n", tests)
 
     def test_beta_maps_every_protected_testflight_secret(self):

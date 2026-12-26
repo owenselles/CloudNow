@@ -63,9 +63,13 @@ def validate_app(app, bundle_id, version, build_number):
         ("CFBundleShortVersionString", version, "Application version differs from the requested TestFlight version."),
         ("CFBundleVersion", build_number, "Application build differs from the requested TestFlight build number."),
         ("CFBundlePackageType", "APPL", "Expected an application bundle."),
+        ("MinimumOSVersion", "26.2", "Expected a tvOS 26.2 deployment target."),
     ):
         if info.get(key) != expected:
             raise ArchiveError(message)
+    sdk = re.fullmatch(r"appletvos([0-9]+)\.[0-9]+", str(info.get("DTSDKName")))
+    if not sdk or int(sdk.group(1)) < 27:
+        raise ArchiveError("Expected the tvOS 27 SDK or later for a device build.")
     executable = info.get("CFBundleExecutable")
     if not isinstance(executable, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", executable) or executable in {".", ".."}:
         raise ArchiveError("Invalid application executable name.")
