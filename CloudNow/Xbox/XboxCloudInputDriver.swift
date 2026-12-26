@@ -3474,10 +3474,16 @@ final class XboxCloudInputDriver {
     }
 
     private func installDisplayObservers(generation: UInt64) {
-        let names: [Notification.Name] = [
-            UIScreen.modeDidChangeNotification,
-            UIScene.didActivateNotification,
-        ]
+        #if os(tvOS)
+            let names: [Notification.Name] = [
+                UIScreen.modeDidChangeNotification,
+                UIScene.didActivateNotification,
+            ]
+        #else
+            let names: [Notification.Name] = [
+                UIScene.didActivateNotification,
+            ]
+        #endif
         observerTokens.append(contentsOf: names.map { name in
             notificationCenter.addObserver(
                 forName: name,

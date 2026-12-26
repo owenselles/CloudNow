@@ -14,14 +14,18 @@ nonisolated struct LocalVideoCapabilities: Equatable {
 
     @MainActor static func detect(codec: VideoCodec?) -> LocalVideoCapabilities {
         let hevcHardwareDecode = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
-        let displayEDRHeadroom: CGFloat = if #available(tvOS 16.0, *) {
-            UIApplication.shared.connectedScenes
-                .compactMap { ($0 as? UIWindowScene)?.screen }
-                .first?
-                .potentialEDRHeadroom ?? 1
-        } else {
-            1
-        }
+        #if os(tvOS)
+            let displayEDRHeadroom: CGFloat = if #available(tvOS 16.0, *) {
+                UIApplication.shared.connectedScenes
+                    .compactMap { ($0 as? UIWindowScene)?.screen }
+                    .first?
+                    .potentialEDRHeadroom ?? 1
+            } else {
+                1
+            }
+        #else
+            let displayEDRHeadroom: CGFloat = 2.0
+        #endif
         // tvOS switches the whole display into HDR for HDR content rather than compositing
         // EDR, so potentialEDRHeadroom reports 1.0 even on a 4K-HDR display. AVPlayer's
         // availableHDRModes reflects the connected display's actual HDR capability
