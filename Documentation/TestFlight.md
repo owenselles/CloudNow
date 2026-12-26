@@ -14,6 +14,12 @@ builds an unsigned GitHub pre-release IPA and a signed TestFlight Beta build
 from the same combined source. TestFlight builds independently with the
 configured bundle and team identifiers.
 
+Stable and Beta use GitHub's [`xcode-27` Apple silicon runners](https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md)
+with Xcode 27.2 for archiving, signing, exporting, and uploading. The tvOS 27.2
+SDK meets [Apple's April 2027 upload requirement](https://developer.apple.com/app-store/submitting/).
+Both workflows check the archived app and exported IPA for a tvOS device SDK
+of 27 or later and a minimum tvOS version of 26.2.
+
 ## Automatic GitHub IPA release
 
 After successful Tests on a `main` push, the release workflow compares the
@@ -228,12 +234,11 @@ cleans up the temporary candidate branch.
 
 ### Beta runner availability
 
-Beta uses Intel Macs (`macos-26-intel`) with Xcode 26.6 for both CodeQL scans, lint, the
-unsigned tvOS device archive, and protected signing and upload. The tvOS
-simulator tests run on Apple Silicon (`macos-26`) because the
+Beta uses Intel Macs (`macos-26-intel`) with Xcode 26.6 for lint and both
+CodeQL scans. The tvOS simulator tests also use Xcode 26.6 and run on
+Apple silicon (`macos-26`) because the
 [pinned WebRTC framework](https://github.com/livekit/webrtc-xcframework/blob/883f7f39f0733be564eb033d7fa6ce10960f7b7e/README.md#binaries-included)
-ships only an arm64 tvOS simulator binary. Stable and ordinary PR checks keep
-their existing runners.
+ships only an arm64 tvOS simulator binary.
 
 If GitHub confirms it could not assign a runner to one or more worker jobs
 and every other validation passed, the coordinator waits one minute and

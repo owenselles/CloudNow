@@ -67,7 +67,7 @@ permissions: {}
 cache-mode: none
 
 env:
-  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
 
 jobs:
   authorize:
@@ -137,7 +137,7 @@ jobs:
   build:
     needs: authorize
     if: ${{ needs.authorize.outputs.mode == 'stable' }}
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 120
     permissions:
       contents: read
@@ -219,7 +219,7 @@ jobs:
             inputs.archive_id != '' && inputs.archive_sha256 != '')) &&
           ((github.actor == 'owenselles' && github.actor_id == '16057141') ||
            (github.actor == 'aarikmudgal' && github.actor_id == '29233905')) }}
-    runs-on: ${{ needs.authorize.outputs.mode == 'beta' && 'macos-26-intel' || 'macos-26' }}
+    runs-on: xcode-27
     timeout-minutes: 360
     environment: testflight
     concurrency:

@@ -115,7 +115,7 @@ jobs:
 
   build:
     needs: authorize
-    runs-on: macos-26-intel
+    runs-on: xcode-27
     timeout-minutes: 120
     permissions:
       contents: read
@@ -125,7 +125,7 @@ jobs:
       archive_sha256: ${{ steps.digest.outputs.sha256 }}
     env:
       CLOUDNOW_DISABLE_LIVE_SERVICES: "1"
-      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       LANG: en_US.UTF-8
       LC_ALL: en_US.UTF-8
       TZ: UTC
@@ -163,10 +163,9 @@ jobs:
             PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" DEVELOPMENT_TEAM="$TEAM_ID" \
             MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO
-          info="$RUNNER_TEMP/CloudNow.xcarchive/Products/Applications/CloudNow.app/Info.plist"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$info")" = "$BUNDLE_ID"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info")" = "$VERSION"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info")" = "$BUILD_NUMBER"
+          python3 Scripts/Release/testflight_archive.py validate-app \
+            --app "$RUNNER_TEMP/CloudNow.xcarchive/Products/Applications/CloudNow.app" \
+            --bundle-id "$BUNDLE_ID" --version "$VERSION" --build-number "$BUILD_NUMBER"
           COPYFILE_DISABLE=1 tar -czf "$RUNNER_TEMP/CloudNow.xcarchive.tar.gz" \
             -C "$RUNNER_TEMP" CloudNow.xcarchive
 
