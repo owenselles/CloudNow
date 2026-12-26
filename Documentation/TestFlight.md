@@ -1,10 +1,10 @@
 # TestFlight releases
 
-CloudNow has two external TestFlight groups. [Stable](https://testflight.apple.com/join/hfm795kG)
-receives releases from `main`. [Beta](https://testflight.apple.com/join/UrcQqxhc)
-receives builds combining selected open pull requests from this repository or
-forks for testing before merge.
-Both groups use the same protected TestFlight signing and upload process.
+By default, both [Stable](https://testflight.apple.com/join/hfm795kG) and
+[Beta](https://testflight.apple.com/join/UrcQqxhc) testers receive releases
+from `main`. Only the Beta group receives TestFlight builds that combine
+selected open pull requests from this repository or forks for testing before
+merge. Both workflows use the same protected signing and upload process.
 
 `Build and Release IPA` automatically evaluates changes after successful tests
 on `main` and creates the stable GitHub IPA with its existing sideload identity
@@ -99,8 +99,7 @@ personal GitHub token are required.
 The Team key must be active with the App Manager role.
 
 In App Store Connect, create external testing groups named exactly **Stable**
-and **Beta**. The workflow assigns each release to the external group for its
-channel. App Store Connect automatically adds processed uploads to any internal
+and **Beta**. App Store Connect automatically adds processed uploads to any internal
 group with automatic distribution enabled. Disable that setting for your
 internal group if you want to assign its builds manually. Testers enrolled in
 both external groups can access the builds available to either group.
@@ -149,26 +148,32 @@ gh workflow run pr-beta-release.yml --ref main \
 
 gh workflow run testflight.yml --ref main \
   -f version=1.2 -f build_number=12.1.2 \
-  -f include_external_testers=true -F what_to_test=@notes.txt
+  -f include_external_testers=true -f include_beta_testers=true \
+  -F what_to_test=@notes.txt
 ```
 
 The notes are visible to testers and in the workflow run metadata.
+
+For Stable releases, `include_external_testers` controls the Stable group
+and `include_beta_testers` controls the Beta group. If an existing script
+passes only `include_external_testers=false`, Beta distribution stays enabled.
+Pass both flags as `false` to upload without external distribution.
 
 ## Stable release
 
 1. After merging this workflow, wait for Tests and Lint on the intended `main`
    commit to pass. Complete applicable [release validation](ReleaseValidation.md).
 2. Open **Actions > Release to TestFlight > Run workflow** and select `main`.
-3. Enter the intended version and a new, unused [build number](#release-inputs)
-   after checking App Store Connect. **Include external Stable testers** is
-   checked by default. Clear it to skip external distribution for this run. You
-   can still add the build to an external group later in App Store Connect.
-   Enter optional **What to Test** notes when distributing externally. No
-   app-specific version or build defaults are stored.
-4. Once the unsigned build succeeds, approve its `testflight` environment job.
+3. Check App Store Connect, then enter the intended version and a new, unused
+   [build number](#release-inputs). The workflow has no defaults for either.
+4. **Include external Stable testers** and **Include external Beta testers**
+   are both checked by default. Clear either box to exclude that group or
+   clear both to upload without external distribution. You can add the build
+   to an external group later in App Store Connect.
+5. Enter optional **What to Test** notes for all selected groups and run the
+   workflow.
+6. Once the unsigned build succeeds, approve its `testflight` environment job.
    Either `owenselles` or `aarikmudgal` can dispatch and self-approve.
-5. With **Include external Stable testers** checked, the workflow distributes
-   the signed build to the external Stable group through the review process below.
 
 ## Beta release
 
@@ -292,10 +297,10 @@ See [CodeQL build options for compiled languages](https://docs.github.com/en/cod
 
 ## External TestFlight distribution
 
-After upload, the workflow waits for processing, assigns the build to its
-external group, submits it for TestFlight beta review, and waits for Apple's
-decision. Once Apple approves it, the workflow sends the available-build
-notification to eligible testers in that group.
+When external distribution is enabled, the workflow verifies each selected
+group before upload. After processing, it assigns the same build to all
+selected groups and submits it once for TestFlight beta review. Once Apple
+approves the build, the workflow notifies eligible testers in those groups.
 
 Apple controls processing and review, so this can take several hours. The
 workflow waits up to five hours after upload. If review is still pending,

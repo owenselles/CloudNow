@@ -4,6 +4,7 @@
 import importlib.util
 import io
 import os
+import tempfile
 import time
 import unittest
 from contextlib import redirect_stdout
@@ -30,10 +31,10 @@ class TestExternalGroups(unittest.TestCase):
             group("stable-external", "Stable"),
         ]
 
-    def test_selects_exact_external_group(self):
-        for name, identifier in (("Beta", "beta-external"), ("Stable", "stable-external")):
-            with self.subTest(group=name):
-                self.assertEqual(distribution.find_external_group(self.client, "app", name), identifier)
+    def test_selects_exact_external_groups_in_one_lookup(self):
+        selected = distribution.find_external_groups(self.client, "app", ["Stable", "Beta"])
+        self.assertEqual(selected, {"Stable": "stable-external", "Beta": "beta-external"})
+        self.client.list_resources.assert_called_once_with("/apps/app/betaGroups", ANY)
 
     def test_rejects_missing_or_ambiguous_group(self):
         invalid_groups = (
@@ -42,30 +43,39 @@ class TestExternalGroups(unittest.TestCase):
         )
         for groups in invalid_groups:
             with self.subTest(groups=groups):
-                self.client.list_resources.return_value = groups
+                self.client.list_resources.return_value = [group("stable", "Stable"), *groups]
                 with self.assertRaises(distribution.ReleaseError):
-                    distribution.find_external_group(self.client, "app", "Beta")
+                    distribution.find_external_groups(self.client, "app", ["Stable", "Beta"])
 
-    def test_assigns_build_only_to_selected_group(self):
-        group_id = distribution.find_external_group(self.client, "app", "Stable")
+    def test_assigns_both_groups_in_one_request(self):
+        groups = distribution.find_external_groups(self.client, "app", ["Stable", "Beta"])
         self.client.list_resources.return_value = []
         with redirect_stdout(io.StringIO()):
-            distribution.add_group_access(self.client, "new-build", group_id, "Stable")
+            distribution.add_group_access(self.client, "new-build", groups)
         self.client.request.assert_called_once_with(
-            "POST",
-            "/betaGroups/stable-external/relationships/builds",
-            {"data": [{"type": "builds", "id": "new-build"}]},
+            "POST", "/builds/new-build/relationships/betaGroups",
+            {"data": [{"type": "betaGroups", "id": "stable-external"},
+                      {"type": "betaGroups", "id": "beta-external"}]},
+        )
+
+    def test_only_adds_missing_group(self):
+        self.client.list_resources.side_effect = [[{"id": "build"}], [{"id": "other"}]]
+        with redirect_stdout(io.StringIO()):
+            distribution.add_group_access(self.client, "build", {"Stable": "stable-external", "Beta": "beta-external"})
+        self.client.request.assert_called_once_with(
+            "POST", "/builds/build/relationships/betaGroups",
+            {"data": [{"type": "betaGroups", "id": "beta-external"}]},
         )
 
     def test_existing_assignment_is_idempotent(self):
         self.client.list_resources.return_value = [{"id": "build"}]
         with redirect_stdout(io.StringIO()):
-            distribution.add_group_access(self.client, "build", "beta-external", "Beta")
+            distribution.add_group_access(self.client, "build", {"Beta": "beta-external"})
         self.client.request.assert_not_called()
 
 
 class TestDistribution(unittest.TestCase):
-    def environment(self, name):
+    def environment(self, groups):
         return {
             "ASC_KEY_ID": "AAAAAAAAAA",
             "ASC_ISSUER_ID": "00000000-0000-0000-0000-000000000000",
@@ -73,13 +83,14 @@ class TestDistribution(unittest.TestCase):
             "APPLE_BUNDLE_ID": "example.cloudnow",
             "VERSION": "1.8.0",
             "BUILD_NUMBER": "43",
-            "TESTFLIGHT_GROUP": name,
+            "TESTFLIGHT_GROUPS": groups,
         }
 
-    def test_rejects_unknown_group_before_api_access(self):
-        with patch.dict(os.environ, self.environment("Testers"), clear=True):
-            with patch.object(distribution, "AppStoreConnect") as connect:
-                with self.assertRaisesRegex(distribution.ReleaseError, "Beta.*Stable"):
+    def test_rejects_unknown_duplicate_or_empty_groups_before_api_access(self):
+        for groups in ("Testers", "Beta Unknown", "Stable Stable", ""):
+            with self.subTest(groups=groups), patch.dict(os.environ, self.environment(groups), clear=True), \
+                    patch.object(distribution, "AppStoreConnect") as connect:
+                with self.assertRaisesRegex(distribution.ReleaseError, "TESTFLIGHT_GROUPS"):
                     distribution.main()
                 connect.assert_not_called()
 
@@ -130,29 +141,40 @@ class TestDistribution(unittest.TestCase):
 
     def test_preflight_has_no_build_side_effects(self):
         client = Mock()
+        client.list_resources.return_value = [group("stable", "Stable"), group("beta", "Beta")]
         replacements = {
             "AppStoreConnect": Mock(return_value=client),
             "find_app": Mock(return_value=("app", "en-US")),
-            "find_external_group": Mock(return_value="beta-external"),
             "find_build": Mock(),
-            "add_group_access": Mock(),
         }
-        with patch.dict(os.environ, self.environment("Beta"), clear=True):
+        with patch.dict(os.environ, self.environment("Stable Beta"), clear=True):
             with patch.multiple(distribution, **replacements), redirect_stdout(io.StringIO()):
-                distribution.main(check_group_only=True)
-        replacements["find_external_group"].assert_called_once_with(client, "app", "Beta")
+                distribution.main(check_groups_only=True)
+        client.list_resources.assert_called_once_with("/apps/app/betaGroups", ANY)
         replacements["find_build"].assert_not_called()
-        replacements["add_group_access"].assert_not_called()
+        client.request.assert_not_called()
         client.close.assert_called_once()
 
-    def test_selected_group_is_used_through_external_review(self):
-        for name, identifier in (("Beta", "beta-external"), ("Stable", "stable-external")):
-            with self.subTest(group=name):
+    def test_missing_second_group_stops_before_upload_or_distribution(self):
+        for preflight in (True, False):
+            with self.subTest(preflight=preflight), patch.dict(os.environ, self.environment("Stable Beta"), clear=True), \
+                    patch.object(distribution, "AppStoreConnect") as connect, \
+                    patch.object(distribution, "find_app", return_value=("app", "en-US")):
+                client = connect.return_value
+                client.list_resources.return_value = [group("stable", "Stable"), group("internal", "Beta", internal=True)]
+                with self.assertRaisesRegex(distribution.ReleaseError, "Beta"):
+                    distribution.main(check_groups_only=preflight)
+                client.request.assert_not_called()
+                client.close.assert_called_once()
+
+    def test_selected_groups_share_notes_notifications_and_review(self):
+        for groups, stable_release in (("Beta", False), ("Stable", True), ("Beta", True), ("Stable Beta", True)):
+            with self.subTest(groups=groups, stable_release=stable_release), tempfile.TemporaryDirectory() as directory:
                 client = Mock()
+                client.list_resources.return_value = [group("stable", "Stable"), group("beta", "Beta")]
                 replacements = {
                     "AppStoreConnect": Mock(return_value=client),
                     "find_app": Mock(return_value=("app", "en-US")),
-                    "find_external_group": Mock(return_value=identifier),
                     "find_build": Mock(return_value={"id": "build"}),
                     "set_what_to_test": Mock(),
                     "enable_automatic_tester_notifications": Mock(),
@@ -160,19 +182,26 @@ class TestDistribution(unittest.TestCase):
                     "submit_for_review": Mock(return_value={"attributes": {"betaReviewState": "WAITING_FOR_REVIEW"}}),
                     "wait_for_approval": Mock(),
                 }
-                build_number = "12.1" if name == "Beta" else "12.1.2"
+                build_number = "12.1.2" if stable_release else "12.1"
                 expected_notes = "Test login.\nCheck C:\\new\nCheck streaming."
                 # The Beta resolver has already processed its user-entered notes.
-                notes = expected_notes if name == "Beta" else r"Test login.\nCheck C:\\new" + "\nCheck streaming."
-                env = self.environment(name) | {"BUILD_NUMBER": build_number, "WHAT_TO_TEST": notes}
+                notes = r"Test login.\nCheck C:\\new" + "\nCheck streaming." if stable_release else expected_notes
+                summary = Path(directory) / "summary"
+                env = self.environment(groups) | {
+                    "BUILD_NUMBER": build_number, "WHAT_TO_TEST": notes, "GITHUB_STEP_SUMMARY": str(summary),
+                }
                 with patch.dict(os.environ, env, clear=True):
                     with patch.multiple(distribution, **replacements), redirect_stdout(io.StringIO()):
-                        distribution.main(decode_notes=name == "Stable")
-                replacements["find_external_group"].assert_called_once_with(client, "app", name)
+                        distribution.main(decode_notes=stable_release)
+                selected = {name: name.lower() for name in groups.split()}
+                label = " and ".join(selected)
                 replacements["find_build"].assert_called_once_with(client, "app", "1.8.0", build_number, ANY)
                 replacements["set_what_to_test"].assert_called_once_with(client, "build", "en-US", expected_notes)
-                replacements["add_group_access"].assert_called_once_with(client, "build", identifier, name)
-                replacements["wait_for_approval"].assert_called_once_with(client, "build", ANY, name)
+                replacements["enable_automatic_tester_notifications"].assert_called_once_with(client, "build")
+                replacements["add_group_access"].assert_called_once_with(client, "build", selected)
+                replacements["submit_for_review"].assert_called_once_with(client, "build")
+                replacements["wait_for_approval"].assert_called_once_with(client, "build", ANY, label)
+                self.assertIn(f"eligible testers in {label}.", summary.read_text(encoding="utf-8"))
                 client.close.assert_called_once()
 
 
