@@ -44,7 +44,8 @@ Install CloudNow without sideloading or Xcode through either TestFlight group:
 - **[Join Stable](https://testflight.apple.com/join/hfm795kG)** for releases from
   `main`.
 - **[Join Beta](https://testflight.apple.com/join/UrcQqxhc)** to test selected
-  pull-request changes before they are merged.
+  pull-request changes before they are merged. Beta testers also receive
+  Stable releases by default.
 
 ### Option B: Pre-built IPA
 
